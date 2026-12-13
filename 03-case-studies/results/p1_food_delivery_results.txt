@@ -1,0 +1,77 @@
+
+=== Q1. Synthetic: late rate, average time and discount cost ===
+ orders  late_pct  avg_mins  discount_inr
+  30000      68.0      37.7     3374350.0
+
+=== Q2. Stage decomposition: late vs on-time orders ===
+ status  orders  prep  dispatch  road  total
+   Late   20390  16.9       7.8  19.0   43.7
+On time    9610  14.1       2.6   8.5   25.1
+
+=== Q3. Late rate by hour of day ===
+ order_hour  orders  late_pct  avg_dispatch
+         11    1498      53.7           3.7
+         12    2735      53.6           3.7
+         13    3085      82.6           8.4
+         14    1776      51.4           3.7
+         15    1188      53.4           3.8
+         16    1198      54.3           3.9
+         17    1417      51.8           3.8
+         18    2335      52.9           3.6
+         19    3672      81.6           8.3
+         20    4475      82.7           8.5
+         21    3980      82.8           8.4
+         22    2641      53.4           3.8
+
+=== Q4. Weekend vs weekday at peak hours (13, 19-21) ===
+day_type     slot  orders  late_pct  avg_dispatch
+ Weekday Off-peak    9331      49.9           3.0
+ Weekday     Peak    9498      81.3           7.8
+ Weekend Off-peak    5457      58.5           5.0
+ Weekend     Peak    5714      84.4           9.4
+
+=== Q5. Distance threshold ===
+distance_band  orders  late_pct
+     a. <2 km    3975      25.4
+    b. 2-4 km   10539      51.6
+    c. 4-6 km    8429      83.2
+    d. 6-8 km    4227      97.3
+     e. 8+ km    2830      99.5
+
+=== Q6. Weather impact on road time ===
+   weather  orders  mins_per_km  late_pct
+     Clear   21625         3.12      63.7
+      Rain    5954         4.20      76.4
+Heavy Rain    2421         5.52      85.0
+
+=== Q7. Stores with the highest discount cost ===
+store_id   city  orders  late_pct  discount_inr
+   DEL-6  Delhi     952      69.9      110178.0
+   DEL-2  Delhi     985      67.1      109821.0
+   MUM-3 Mumbai     939      68.3      107677.0
+   MUM-6 Mumbai     986      67.0      107635.0
+   MUM-7 Mumbai     940      67.4      107050.0
+
+=== Q8. Real data: distance profile and outliers ===
+ orders  median_km  over_30km  avg_mins
+  45593        9.3      431.0      26.3
+
+=== Q9. Real data: delivery time by distance band (orders within 30 km) ===
+       band  orders  avg_mins
+   a. <5 km   12164      22.1
+ b. 5-10 km   12186      24.4
+c. 10-15 km   12178      29.9
+  d. 15+ km    8634      29.8
+
+=== Q10. Real data: delivery time by rider rating band ===
+ rating_band  orders  avg_mins
+a. below 4.5    8062      35.0
+  b. 4.5-4.7   19293      24.4
+     c. 4.8+   18185      24.4
+
+=== Q11. Real data: by vehicle and order type ===
+         vehicle  orders  avg_mins
+      motorcycle   26435      27.6
+         bicycle      68      26.4
+         scooter   15276      24.5
+electric_scooter    3814      24.5

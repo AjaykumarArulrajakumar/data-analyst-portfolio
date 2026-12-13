@@ -1,0 +1,22 @@
+name: Daily review triage
+on:
+  schedule:
+    - cron: "15 1 * * *"      # 06:45 IST every day
+  workflow_dispatch: {}
+jobs:
+  triage:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.12" }
+      - run: pip install -r requirements.txt
+      - run: pytest -q tests
+      - name: Triage new reviews
+        env:
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+        run: python src/run.py --model ${{ secrets.ANTHROPIC_API_KEY != '' && 'claude' || 'baseline' }}
+      - run: python src/evaluate.py ${{ secrets.ANTHROPIC_API_KEY != '' && 'claude' || 'baseline' }}
+      - run: python src/digest.py ${{ secrets.ANTHROPIC_API_KEY != '' && 'claude' || 'baseline' }}
+      - uses: actions/upload-artifact@v4
+        with: { name: triage-outputs, path: outputs/ }

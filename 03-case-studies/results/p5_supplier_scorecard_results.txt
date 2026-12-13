@@ -1,0 +1,90 @@
+
+=== Q1. Cleaning audit ===
+ raw_rows  with_mode  bad_dates  freight_not_numeric
+    10324       9964        0.0               3977.0
+
+=== Q2. On-time rate and average delay by mode (delay = delivered - scheduled, days) ===
+       mode  shipments  on_time_pct  avg_delay_days  avg_days_late_when_late
+      Ocean        371         82.5             5.9                     39.9
+      Truck       2830         83.9            -9.9                     17.6
+Air Charter        650         88.5           -19.0                     12.8
+        Air       6113         90.4            -3.8                     23.3
+
+=== Q3. Freight cost as % of item value, and per kg, by mode (numeric freight only) ===
+       mode  shipments  median_freight_pct_of_value  median_usd_per_kg
+        Air       4104                         12.6              10.01
+Air Charter        424                          8.7               4.32
+      Truck       1165                          5.9               2.50
+      Ocean        282                          3.5               1.68
+
+=== Q4. Countries with the lowest on-time rate (min 100 shipments) ===
+     Country  shipments  on_time_pct
+  Congo, DRC        333         75.1
+      Zambia        584         81.5
+  Mozambique        631         81.6
+    Zimbabwe        526         85.4
+Cote dIvoire        970         86.3
+ South Sudan        164         87.2
+    Tanzania        499         87.2
+      Uganda        771         87.3
+
+=== Q5. Vendors (min 50 shipments): on-time rate and median freight share ===
+                                                           Vendor  shipments  on_time_pct  median_freight_pct
+                                                    SCMS from RDC       5092         81.9                10.5
+                                         Aurobindo Pharma Limited        668         85.9                10.0
+                                                    CIPLA LIMITED        175         86.9                 7.3
+                                                    Orgenics, Ltd        754         87.0                 9.6
+                                          STRIDES ARCOLAB LIMITED         93         95.7                 7.5
+                                       Standard Diagnostics, Inc.         98         95.9                14.7
+                    SHANGHAI KEHUA BIOENGINEERING CO.,LTD.  (KHB)         70         97.1                33.3
+                                        Orasure Technologies Inc.         56         98.2                18.7
+                                               S. BUYS WHOLESALER        707         98.4                23.2
+MERCK SHARP & DOHME IDEA GMBH (FORMALLY MERCK SHARP & DOHME B.V.)         68         98.5                 3.6
+
+=== Q6. Synthetic: weighted supplier scorecard (50% on-time, 30% quality, 20% cost) ===
+supplier_id  shipments  on_time_pct  defect_pct  freight_pct  score  rank
+     SUP-18        465         99.6        2.48         5.34   89.8     1
+     SUP-16        474         90.7        0.73         5.22   88.4     2
+     SUP-11        496         90.5        0.69         5.46   77.5     3
+     SUP-19        459         91.1        0.95         5.54   74.3     4
+     SUP-17        449         86.4        4.30         5.31   72.1     5
+     SUP-22        459         87.1        4.65         5.41   68.0     6
+     SUP-23        469         86.4        4.20         5.41   68.0     7
+     SUP-20        500         90.8        2.40         5.64   66.8     8
+     SUP-10        465         84.5        2.86         5.47   66.0     9
+     SUP-09        469         81.7        3.99         5.46   60.7    10
+     SUP-15        495         86.5        4.15         5.59   60.2    11
+     SUP-12        475         68.6        1.78         5.24   59.5    12
+     SUP-02        489         83.8        1.63         5.65   59.4    13
+     SUP-14        474         78.9        3.99         5.48   56.6    14
+     SUP-13        468         70.3        0.76         5.46   53.9    15
+     SUP-04        510         78.4        2.61         5.61   52.9    16
+     SUP-03        483         86.7        8.68         5.62   50.2    17
+     SUP-21        465         72.0        2.53         5.52   50.0    18
+     SUP-07        479         78.1        5.35         5.61   47.3    19
+     SUP-08        504         74.8        4.83         5.55   47.0    20
+     SUP-24        488         62.1        1.78         5.40   45.2    21
+     SUP-06        490         56.5        0.08         5.34   44.5    22
+     SUP-05        502         63.5        3.71         5.52   37.6    23
+     SUP-25        495         77.6       15.05         5.46   33.6    24
+     SUP-01        478         68.0        6.33         5.67   30.8    25
+
+=== Q7. Suppliers in the bottom quartile on 2+ metrics ===
+supplier_id  on_time_pct  defect_pct  bottom_quartile_count
+     SUP-01         68.0        6.33                      3
+     SUP-07         78.1        5.35                      2
+     SUP-03         86.7        8.68                      2
+
+=== Q8. Mode comparison (synthetic) ===
+transport_mode  shipments  on_time_pct  avg_lead_days  freight_pct
+           Air       1213         78.6            4.5         5.59
+          Road       6563         79.9            8.4         5.43
+          Rail       1787         79.9           11.4         5.60
+           Sea       2437         79.4           30.4         5.49
+
+=== Q9. Shock scenario: add 12 days to every Sea shipment; count promised-lead breaches ===
+transport_mode  shipments  late_now  late_after_shock
+           Air       1213     260.0             260.0
+          Rail       1787     359.0             359.0
+          Road       6563    1316.0            1316.0
+           Sea       2437     502.0            2437.0

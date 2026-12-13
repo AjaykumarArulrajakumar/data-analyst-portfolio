@@ -1,0 +1,128 @@
+
+=== Q1. Data audit: order statuses and rows kept ===
+order_status  orders
+   delivered   96478
+     shipped    1107
+    canceled     625
+ unavailable     609
+    invoiced     314
+  processing     301
+     created       5
+    approved       2
+
+=== Q2. Rows used for delivery analysis ===
+ delivered_orders_analysed  late_pct  avg_days_to_deliver  avg_days_promised  median_days_vs_promise
+                     96455      6.77                 12.6               23.7                   -12.0
+
+=== Q3. Late RATE by month (counts hide the rate) ===
+  month  orders  late_pct  promised_days  actual_days
+2017-01     748       2.9           39.5         12.6
+2017-02    1641       3.0           31.8         13.2
+2017-03    2546       4.6           24.7         13.0
+2017-04    2303       6.6           27.4         14.9
+2017-05    3545       3.0           24.3         11.3
+2017-06    3135       3.0           24.0         12.0
+2017-07    3872       2.8           23.3         11.6
+2017-08    4193       2.9           23.5         11.1
+2017-09    4149       4.4           22.4         11.8
+2017-10    4478       4.2           23.0         11.9
+2017-11    7288      12.4           22.6         15.2
+2017-12    5513       7.5           27.7         15.4
+2018-01    7069       5.7           26.3         14.1
+2018-02    6555      14.1           24.5         16.9
+2018-03    7003      19.0           22.0         16.3
+2018-04    6798       4.5           23.7         11.5
+2018-05    6749       6.6           22.9         11.4
+2018-06    6096       1.2           27.8          9.2
+2018-07    6156       3.4           19.7          9.0
+2018-08    6351       6.2           15.2          7.7
+
+=== Q4. Where the time goes: stage split, late vs on-time ===
+ status  orders  approval  seller_handling  carrier_transit  total  seller_missed_handover_pct
+On time   89922      0.42             2.60             7.98  11.00                         7.7
+   Late    6533      0.51             5.55            27.89  33.95                        27.8
+
+=== Q5. Seller handover breach and its effect on lateness ===
+                  handover  orders  late_pct
+Seller missed ship-by date    8708      20.8
+            Seller on time   87747       5.4
+
+=== Q6. Same-state vs interstate ===
+route_type  orders  late_pct  carrier_days  avg_km
+Interstate   61758       8.0          11.9   853.0
+Same state   34697       4.5           4.8   153.0
+
+=== Q7. Distance bands ===
+    distance_band  orders  late_pct  actual_days  promised_days  freight_pct_of_goods
+       a. <100 km   17903       4.4          6.5           15.3                  11.8
+    b. 100-500 km   36980       6.1         11.5           22.9                  15.7
+  c. 500-1,000 km   25739       7.1         14.3           26.3                  17.7
+d. 1,000-2,000 km    9744       9.6         18.0           30.1                  19.4
+     e. 2,000+ km    5611      12.1         21.2           33.2                  22.7
+
+=== Q8. Customer states: late rate (min 500 orders) ===
+customer_state  orders  late_pct  actual_days  promised_days
+            MA     716      17.5         21.6           30.4
+            CE    1278      13.8         21.3           31.4
+            BA    3256      12.2         19.3           29.4
+            RJ   12348      12.1         15.3           26.4
+            PA     946      11.2         23.8           37.2
+            ES    1995      10.7         15.8           25.6
+            PB     517      10.4         20.4           33.0
+            MS     701       9.7         15.6           26.0
+            PE    1593       9.6         18.4           31.1
+            SC    3546       8.2         15.0           25.8
+            GO    1957       6.5         15.6           27.1
+            RS    5342       6.1         15.3           28.5
+            MT     886       6.0         18.1           31.7
+            DF    2080       5.7         13.0           24.3
+            MG   11351       4.6         12.0           24.5
+            SP   40488       4.5          8.8           19.1
+            PR    4923       4.0         12.0           24.6
+
+=== Q9. Worst routes, seller state to customer state (min 300 orders) ===
+   route  orders  late_pct  carrier_days
+SP -> MA     490      19.0          18.6
+SP -> PI     329      16.4          17.0
+SP -> RJ    8156      14.1          12.9
+SP -> CE     968      13.7          17.9
+SP -> BA    2307      12.9          16.5
+SP -> MS     477      12.4          12.7
+SP -> ES    1461      12.3          12.5
+PR -> RJ     963      12.1          13.8
+SP -> PA     681      12.0          19.9
+SP -> PB     336      10.4          17.1
+
+=== Q10. Promise padding: how many days early do on-time orders arrive? ===
+        vs_promise  orders  pct
+ a. 15+ days early   34925 36.2
+b. 8-14 days early   36364 37.7
+ c. 1-7 days early   17341 18.0
+ d. On promise day    1292  1.3
+  e. 1-7 days late    3671  3.8
+   f. 8+ days late    2862  3.0
+
+=== Q11. Customer impact: review score by lateness ===
+        lateness  reviewed_orders  avg_score  one_star_pct  four_five_star_pct
+      a. On time            89922       4.28           6.8                82.3
+b. 1-3 days late             1870       3.28          25.3                52.9
+c. 4-7 days late             1801       2.09          59.1                22.2
+ d. 8+ days late             2862       1.69          69.9                11.6
+
+=== Q12. Seller scorecard (sellers with 100+ delivered orders): worst 10 by late rate ===
+  seller seller_state  orders  late_pct  handover_miss_pct  handling_days  avg_review  late_quartile
+06a2c3af           MA     388      19.1               31.2            4.4        4.00              1
+88460e8e           PR     238      17.6               49.2            7.6        3.45              1
+1ca7077d           SP     108      16.7               50.9            5.3        2.38              1
+e5a34388           SP     214      15.9               17.8            3.4        4.00              1
+cd68562d           SP     122      15.6               14.8            3.3        4.00              1
+2c9e548b           SP     124      15.3                2.4            1.6        4.10              1
+431af27f           SP     115      13.9               26.1            4.4        3.79              1
+f7ba60f8           SP     216      13.9                0.9            2.1        4.23              1
+81602554           SP     368      13.9               24.5            3.6        3.98              1
+7ad32824           SP     144      13.2                3.5            1.5        3.81              1
+
+=== Q13. Concentration: share of all late orders caused by the worst 10% of sellers (100+ orders) ===
+          group_name  sellers  orders  late_orders  late_pct
+Worst 10% of sellers       21  4160.0        580.0      13.9
+           Other 90%      186 53707.0       3375.0       6.3

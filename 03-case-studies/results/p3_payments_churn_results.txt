@@ -1,0 +1,58 @@
+
+=== Q1. Overall failure rate ===
+ txns  failed  failure_rate_pct
+40000  2626.0              6.57
+
+=== Q2. Failure rate by transaction type ===
+     txn_type  txns  failure_rate_pct
+International  5154             12.38
+          P2P 11971              5.84
+ Subscription  5957              5.69
+     Merchant 16918              5.62
+
+=== Q3. Failure rate by payment method ===
+payment_method  txns  failure_rate_pct
+ Bank Transfer  5992             10.68
+   Credit Card  9938              6.02
+Wallet Balance 11953              5.94
+    Debit Card 12117              5.60
+
+=== Q4. Worst corridors: country x transaction type (min 200 txns) ===
+country      txn_type  txns  failure_rate_pct
+     MX International   500             17.40
+     PH International   694             15.71
+     US International  1772             11.46
+     IN International  1052             11.22
+     UK International   633             10.90
+     DE International   503             10.34
+     PH  Subscription   760             10.26
+     MX           P2P  1188             10.02
+
+=== Q5. Failure reasons split into fixable vs external ===
+    failure_reason          fix_class  failures  share_pct
+Insufficient Funds           External       778       29.6
+      Bank Decline           External       633       24.1
+   Gateway Timeout Fixable (internal)       614       23.4
+  False Fraud Flag Fixable (internal)       362       13.8
+   Compliance Hold           External       239        9.1
+
+=== Q6. Churn cohort: users bucketed by number of failures ===
+     cohort  users  churned  churn_rate_pct
+ 0 failures   3833    323.0             8.4
+  1 failure   1738    119.0             6.8
+2+ failures    416    139.0            33.4
+
+=== Q7. Revenue at risk: fee revenue held by churned users, by cohort ===
+      cohort  total_fee_rev  churned_fee_rev
+0-1 failures       71900.13          5967.70
+ 2+ failures        5065.29          1723.18
+
+=== Q8. High-value transactions (> $800): failure rate and fee revenue lost ===
+        band  txns  failure_rate_pct  lost_fee_usd
+$800 or less 39911              6.56       5617.88
+  Above $800    89              7.87        286.28
+
+=== Q9. Lost fee revenue from fixable failures (sizing the engineering fix) ===
+  failure_reason  failures  lost_fee_usd
+ Gateway Timeout       614       1373.72
+False Fraud Flag       362        796.33

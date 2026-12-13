@@ -1,0 +1,11 @@
+Late by timestamp (dashboard rule): 7,827 | late by calendar day: 6,535 | delivered on promise day after midnight: 1,292
+Handover miss -> late: chi2=2994, p=0.0e+00, relative risk 3.87x
+Review score late 2.26 vs on time 4.28, Mann-Whitney p=0.0e+00
+Distance vs late: r=0.076, p=1.7e-124
+SP->RJ: 8,156 orders (8.5%), 1,152 late = 17.6% of all late orders
+Scenario on 2018 orders (rule learned on 2017): promise 22.8 -> 21.5 days; late rate 7.7% -> 9.9%
+  Routes under 500 km: promise 19.5 -> 18.5 days
+charts saved
+Rule P90 + 0d peak buffer: promise 22.8 -> 21.5 days, late 7.7% -> 9.9%
+Rule P95 + 0d peak buffer: promise 22.8 -> 26.1 days, late 7.7% -> 5.6%
+Rule P95 + 5d peak buffer: promise 22.8 -> 28.0 days, late 7.7% -> 3.9%

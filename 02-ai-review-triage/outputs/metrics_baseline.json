@@ -1,0 +1,16 @@
+{
+ "reviews_total": 99173,
+ "reviews_with_text": 42825,
+ "auto_routed_pct": 66.8,
+ "sent_to_human_pct": 33.2,
+ "sentiment_accuracy_pct": 66.5,
+ "recall_negative_pct": 51.3,
+ "recall_neutral_pct": 43.0,
+ "recall_positive_pct": 75.8,
+ "sentiment_macro_f1": 0.545,
+ "negative_reviews_caught_pct": 51.3,
+ "delivery_tag_precision_pct": 55.2,
+ "delivery_tag_recall_pct": 53.0,
+ "late_orders_with_other_complaint": 1763,
+ "delay_claims_on_on_time_orders": 2557
+}

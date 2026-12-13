@@ -1,0 +1,6 @@
+pandas
+duckdb
+jsonschema
+matplotlib
+pytest
+anthropic
