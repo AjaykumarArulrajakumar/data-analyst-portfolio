@@ -1,4 +1,4 @@
-# Data analyst portfolio: Ajaykumar Arulrajakumar
+# Data analyst portfolio: Ajaykumar A
 
 Seven SQL, Python, Power BI and AI projects. Each one starts from a business question and ends in a recommendation with the numbers behind it. Each one also notes what the data can't show.
 
