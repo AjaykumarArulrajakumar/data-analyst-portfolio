@@ -1,0 +1,784 @@
+{
+  "name": "AI Toolkit - Get Free Preview funnel",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "get-free-preview",
+        "responseMode": "onReceived",
+        "options": {}
+      },
+      "id": "cd63da93-fe84-4d97-bfa6-72565d749609",
+      "name": "Get Free Preview form (webhook)",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        0,
+        300
+      ],
+      "webhookId": "8a495bd1-4135-485e-b6ab-f3314f096c52"
+    },
+    {
+      "parameters": {
+        "jsCode": "// n8n Code node: \"Normalise & validate input\" (Run once for all items)\nconst out = [];\nfor (const item of $input.all()) {\n  const src = item.json.body ?? item.json;          // webhook puts form fields in body\n  const clean = (v) => (v ?? '').toString().replace(/\\s+/g, ' ').trim();\n  const name = clean(src.name);\n  const email = clean(src.email).toLowerCase();\n  const yearRaw = clean(src.college_year ?? src.year);\n  const challenge = clean(src.challenge ?? src.biggest_challenge).slice(0, 500);\n\n  const yearMap = { '1': '1st year', '2': '2nd year', '3': '3rd year', '4': '4th year', '5': '5th year' };\n  const digit = (yearRaw.match(/[1-5]/) || [])[0];\n  const college_year = digit ? yearMap[digit] : (/pg|post|master|mba|m\\.?tech/i.test(yearRaw) ? 'Postgraduate' : 'Not given');\n\n  const errors = [];\n  if (!name) errors.push('name missing');\n  if (!/^[^\\s@]+@[^\\s@]+\\.[^\\s@]{2,}$/.test(email)) errors.push('email invalid');\n  if (challenge.length < 3) errors.push('challenge missing');\n\n  out.push({ json: {\n    lead_id: 'L-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 6),\n    submitted_at: new Date().toISOString(),\n    name, first_name: name.split(' ')[0] || 'there', email, college_year,\n    challenge_text: challenge,\n    valid: errors.length === 0,\n    validation_errors: errors.join('; '),\n  }});\n}\nreturn out;\n"
+      },
+      "id": "7fe4ab61-1369-479d-8120-73334f17ec97",
+      "name": "Normalise & validate input",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        220,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "62141fd5-4e47-4fc7-b96f-8b8076e656a4",
+              "leftValue": "={{ $json.valid }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "c27a153f-24ac-4203-b270-8462a2bbe508",
+      "name": "Valid submission?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        440,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "append",
+        "documentId": {
+          "__rl": true,
+          "value": "PASTE_YOUR_GOOGLE_SHEET_ID",
+          "mode": "id"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": "Rejected",
+          "mode": "name"
+        },
+        "columns": {
+          "mappingMode": "autoMapInputData",
+          "value": {},
+          "matchingColumns": [],
+          "schema": []
+        },
+        "options": {}
+      },
+      "id": "fddcf730-a127-4748-bcba-a1be8d603b06",
+      "name": "Log rejected submission",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        660,
+        520
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// n8n Code node: \"Classify challenge\" (Run once for all items)\n// Keyword scoring. Phrases score 2, single words 1. Hinglish terms included.\nconst RULES = {\n  time_management: [\n    ['last minute', 2], ['no time', 2], ['time nahi', 2], ['manage time', 2], ['time management', 3],\n    ['deadline', 1], ['deadlines', 1], ['late', 1], ['schedule', 1], ['timetable', 1], ['procrastinat', 1],\n    ['postpone', 1], ['delay', 1], ['plan', 1], ['planning', 1], ['calendar', 1], ['time', 1],\n  ],\n  lack_of_focus: [\n    ['social media', 2], ['can\\'t concentrate', 2], ['cannot concentrate', 2], ['mind wanders', 2], ['dhyan nahi', 2],\n    ['focus', 1], ['distract', 1], ['concentrat', 1], ['attention', 1], ['phone', 1], ['instagram', 1],\n    ['reels', 1], ['youtube', 1], ['scroll', 1], ['dhyan', 1],\n  ],\n  overwhelm: [\n    ['too much', 2], ['bahut zyada', 2], ['everything at once', 2], ['burn out', 2], ['burnout', 2], ['don\\'t know where to start', 3],\n    ['overwhelm', 1], ['stress', 1], ['anxious', 1], ['anxiety', 1], ['pressure', 1], ['exhaust', 1],\n    ['backlog', 1], ['syllabus', 1], ['tension', 1], ['pile', 1],\n  ],\n  tool_confusion: [\n    ['too many apps', 3], ['which app', 2], ['which tool', 2], ['how to use', 2], ['prompt', 1],\n    ['tool', 1], ['tools', 1], ['app', 1], ['apps', 1], ['notion', 1], ['chatgpt', 1], ['gemini', 1],\n    ['ai', 1], ['software', 1], ['setup', 1], ['confus', 1],\n  ],\n};\nconst PRIORITY = ['overwhelm', 'tool_confusion', 'lack_of_focus', 'time_management']; // tie-break order\n\nconst esc = (s) => s.replace(/[.*+?^${}()|[\\]\\\\]/g, '\\\\$&');\nconst matchTerm = (text, term) => {\n  // short words need whole-word match (\"ai\" must not match \"again\"); stems like \"procrastinat\" match prefixes\n  const isStem = /(procrastinat|distract|concentrat|overwhelm|exhaust|confus)$/.test(term);\n  const re = isStem ? new RegExp('\\\\b' + esc(term), 'i') : new RegExp('\\\\b' + esc(term) + '\\\\b', 'i');\n  return re.test(text);\n};\n\nreturn $input.all().map((item) => {\n  const text = (item.json.challenge_text || '').toLowerCase().replace(/[\u2019']/g, '\\'');\n  const scores = {}; const hits = {};\n  for (const [cat, terms] of Object.entries(RULES)) {\n    scores[cat] = 0; hits[cat] = [];\n    for (const [term, w] of terms) if (matchTerm(text, term)) { scores[cat] += w; hits[cat].push(term); }\n  }\n  const ranked = Object.keys(scores).sort((a, b) =>\n    scores[b] - scores[a] || PRIORITY.indexOf(a) - PRIORITY.indexOf(b));\n  const top = ranked[0], second = ranked[1];\n  const total = Object.values(scores).reduce((a, b) => a + b, 0);\n  let category = top, needs_review = false, reason = 'clear match';\n  if (scores[top] === 0) { category = 'unclassified'; needs_review = true; reason = 'no keywords matched'; }\n  else if (scores[top] === scores[second]) { needs_review = true; reason = `tie with ${second}`; }\n  else if (scores[top] / total < 0.6) { needs_review = true; reason = `mixed, also ${second}`; }\n  return { json: {\n    ...item.json,\n    category,\n    secondary_category: scores[second] > 0 ? second : '',\n    confidence: total ? +(scores[top] / total).toFixed(2) : 0,\n    matched_keywords: category === 'unclassified' ? '' : hits[top].join(', '),\n    needs_review,\n    review_reason: reason,\n  }};\n});\n"
+      },
+      "id": "72748da6-ff64-4d71-9928-14d6dc3d69d1",
+      "name": "Classify challenge",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        660,
+        200
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "appendOrUpdate",
+        "documentId": {
+          "__rl": true,
+          "value": "PASTE_YOUR_GOOGLE_SHEET_ID",
+          "mode": "id"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": "Leads",
+          "mode": "name"
+        },
+        "columns": {
+          "mappingMode": "autoMapInputData",
+          "value": {},
+          "matchingColumns": [
+            "email"
+          ],
+          "schema": []
+        },
+        "options": {}
+      },
+      "id": "37db5f6b-ecb7-499a-a040-b8804e07b804",
+      "name": "Save lead to Google Sheets",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        880,
+        200
+      ]
+    },
+    {
+      "parameters": {
+        "rules": {
+          "values": [
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "id": "27b8fdc1-8623-48b0-94ef-fec44f682be9",
+                    "leftValue": "={{ $('Classify challenge').item.json.category }}",
+                    "rightValue": "time_management",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "Time management"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "id": "a69149ad-f51b-4883-94a9-d76c684bd8b9",
+                    "leftValue": "={{ $('Classify challenge').item.json.category }}",
+                    "rightValue": "lack_of_focus",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "Lack of focus"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "id": "19e91e70-4c52-4913-a3de-2eac5637d997",
+                    "leftValue": "={{ $('Classify challenge').item.json.category }}",
+                    "rightValue": "overwhelm",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "Overwhelm"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "id": "f7d6ae3a-18a3-4c7d-891c-30b8dc4184b1",
+                    "leftValue": "={{ $('Classify challenge').item.json.category }}",
+                    "rightValue": "tool_confusion",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "Tool confusion"
+            }
+          ]
+        },
+        "options": {
+          "fallbackOutput": "extra",
+          "renameFallbackOutput": "Unclassified"
+        }
+      },
+      "id": "435d8947-ec91-4fd3-b29d-196f9cab8b1a",
+      "name": "Route by challenge type",
+      "type": "n8n-nodes-base.switch",
+      "typeVersion": 3.2,
+      "position": [
+        1100,
+        200
+      ]
+    },
+    {
+      "parameters": {
+        "mode": "manual",
+        "assignments": {
+          "assignments": [
+            {
+              "id": "c29c134f-aaad-4b5d-8038-9d35f1bb146a",
+              "name": "lead_id",
+              "value": "={{ $('Classify challenge').item.json.lead_id }}",
+              "type": "string"
+            },
+            {
+              "id": "5a68a233-d5f8-4f96-b190-0b99f5aa7470",
+              "name": "email",
+              "value": "={{ $('Classify challenge').item.json.email }}",
+              "type": "string"
+            },
+            {
+              "id": "0bb620bc-34c4-4762-969f-0b6edd2da7ba",
+              "name": "category",
+              "value": "time_management",
+              "type": "string"
+            },
+            {
+              "id": "68915842-15eb-4e9d-80da-5edbcf17f804",
+              "name": "template_id",
+              "value": "T-TIME-01",
+              "type": "string"
+            },
+            {
+              "id": "258c6d03-5c0b-46a5-97f5-492f045f5052",
+              "name": "subject",
+              "value": "={{ $('Classify challenge').item.json.first_name }}, here's your free preview (and a fix for last-minute weeks)",
+              "type": "string"
+            },
+            {
+              "id": "3c32ff5c-f4c4-4036-a423-e2eaad83e052",
+              "name": "body",
+              "value": "=Hi {{ $('Classify challenge').item.json.first_name }},\n\nYou told us your biggest challenge is: \"{{ $('Classify challenge').item.json.challenge_text }}\"\n\nThat usually isn't about effort. It's about the plan falling apart every time a deadline moves. Your free preview includes the Weekly Planner workflow: you list this week's deadlines once, and it turns them into daily study blocks you can adjust in a minute.\n\nGet the free preview: https://YOUR-SITE/free-preview\n\nTry it for one week. If it helps, the full toolkit is \u20b9599 with a 7-day refund.\n\nThe toolkit gives you the system. The studying is still yours.\n",
+              "type": "string"
+            }
+          ]
+        },
+        "includeOtherFields": false,
+        "options": {}
+      },
+      "id": "1f475152-0f5b-4b48-b4de-a7e7a983d0a4",
+      "name": "Email: Time management",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        1340,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "mode": "manual",
+        "assignments": {
+          "assignments": [
+            {
+              "id": "564bc670-f8e5-4d5e-86ee-6050440a63f0",
+              "name": "lead_id",
+              "value": "={{ $('Classify challenge').item.json.lead_id }}",
+              "type": "string"
+            },
+            {
+              "id": "74975c33-85d5-4ed2-92a7-622d8cbc9d86",
+              "name": "email",
+              "value": "={{ $('Classify challenge').item.json.email }}",
+              "type": "string"
+            },
+            {
+              "id": "5ef228e2-8b56-4b77-9f4e-fb7bd8dd591a",
+              "name": "category",
+              "value": "lack_of_focus",
+              "type": "string"
+            },
+            {
+              "id": "76932d77-ebf7-4642-9a73-b81989868f2a",
+              "name": "template_id",
+              "value": "T-FOCUS-01",
+              "type": "string"
+            },
+            {
+              "id": "44d08dde-8a29-45f0-8acf-72d20f4a6478",
+              "name": "subject",
+              "value": "={{ $('Classify challenge').item.json.first_name }}, your free preview: one task, one prompt, one sitting",
+              "type": "string"
+            },
+            {
+              "id": "00cdc393-69c8-425c-8bf0-dfafe52003d2",
+              "name": "body",
+              "value": "=Hi {{ $('Classify challenge').item.json.first_name }},\n\nYou told us your biggest challenge is: \"{{ $('Classify challenge').item.json.challenge_text }}\"\n\nFocus is easier when you know exactly what the next 25 minutes are for. Your free preview includes the Single-Task Session workflow: one prompt breaks a chapter into short, specific tasks so there's always one clear next step.\n\nGet the free preview: https://YOUR-SITE/free-preview\n\nTry it for one week. If it helps, the full toolkit is \u20b9599 with a 7-day refund.\n\nThe toolkit gives you the system. The studying is still yours.\n",
+              "type": "string"
+            }
+          ]
+        },
+        "includeOtherFields": false,
+        "options": {}
+      },
+      "id": "2866711d-a44f-4f8d-913f-95894dbe239f",
+      "name": "Email: Lack of focus",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        1340,
+        140
+      ]
+    },
+    {
+      "parameters": {
+        "mode": "manual",
+        "assignments": {
+          "assignments": [
+            {
+              "id": "3a3af68d-a871-4a22-9f06-56260cc0e2bb",
+              "name": "lead_id",
+              "value": "={{ $('Classify challenge').item.json.lead_id }}",
+              "type": "string"
+            },
+            {
+              "id": "f1fa0936-d6f3-4292-b8d9-93f04cad25db",
+              "name": "email",
+              "value": "={{ $('Classify challenge').item.json.email }}",
+              "type": "string"
+            },
+            {
+              "id": "db3249ac-4175-4881-914f-749564ca1a70",
+              "name": "category",
+              "value": "overwhelm",
+              "type": "string"
+            },
+            {
+              "id": "6e17bda5-cf55-44bb-80b5-44d1c3ba65e3",
+              "name": "template_id",
+              "value": "T-OVERWHELM-01",
+              "type": "string"
+            },
+            {
+              "id": "12cc8e0f-3afb-4ba8-af45-fb5fa4933fa1",
+              "name": "subject",
+              "value": "={{ $('Classify challenge').item.json.first_name }}, your free preview: turn a big backlog into a short list",
+              "type": "string"
+            },
+            {
+              "id": "a6cb4012-6b7e-4ba1-8467-432313b1ae8a",
+              "name": "body",
+              "value": "=Hi {{ $('Classify challenge').item.json.first_name }},\n\nYou told us your biggest challenge is: \"{{ $('Classify challenge').item.json.challenge_text }}\"\n\nWhen everything feels urgent, the first job is deciding what comes first. Your free preview includes the Backlog Breakdown workflow: paste your syllabus or task list, and it sorts it into this week, next week and later.\n\nGet the free preview: https://YOUR-SITE/free-preview\n\nTry it for one week. If it helps, the full toolkit is \u20b9599 with a 7-day refund.\n\nThe toolkit gives you the system. The studying is still yours.\n",
+              "type": "string"
+            }
+          ]
+        },
+        "includeOtherFields": false,
+        "options": {}
+      },
+      "id": "300dca1d-b586-46f9-9cca-e6d58931942e",
+      "name": "Email: Overwhelm",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        1340,
+        280
+      ]
+    },
+    {
+      "parameters": {
+        "mode": "manual",
+        "assignments": {
+          "assignments": [
+            {
+              "id": "9129770a-717f-438c-8530-c9f3fa0c7220",
+              "name": "lead_id",
+              "value": "={{ $('Classify challenge').item.json.lead_id }}",
+              "type": "string"
+            },
+            {
+              "id": "d13a4f1a-1139-41bb-9721-d9fcc8fc81e8",
+              "name": "email",
+              "value": "={{ $('Classify challenge').item.json.email }}",
+              "type": "string"
+            },
+            {
+              "id": "1e5e9b3b-af77-4f33-a856-b1710aaf1eea",
+              "name": "category",
+              "value": "tool_confusion",
+              "type": "string"
+            },
+            {
+              "id": "f728aa83-2085-4720-8203-c0f8a2536368",
+              "name": "template_id",
+              "value": "T-TOOLS-01",
+              "type": "string"
+            },
+            {
+              "id": "c49cb9dd-e8d0-4071-bb87-86ace570657c",
+              "name": "subject",
+              "value": "={{ $('Classify challenge').item.json.first_name }}, your free preview: which AI prompt to use, and when",
+              "type": "string"
+            },
+            {
+              "id": "1ab640ba-e8d0-403f-90b3-66eaba3519f8",
+              "name": "body",
+              "value": "=Hi {{ $('Classify challenge').item.json.first_name }},\n\nYou told us your biggest challenge is: \"{{ $('Classify challenge').item.json.challenge_text }}\"\n\nYou don't need more apps. You need to know what to ask the free ones. Your free preview includes 5 ready-to-use prompt templates for notes, revision and assignments, each with a one-line note on when to use it. They work with free ChatGPT or Gemini.\n\nGet the free preview: https://YOUR-SITE/free-preview\n\nTry it for one week. If it helps, the full toolkit is \u20b9599 with a 7-day refund.\n\nThe toolkit gives you the system. The studying is still yours.\n",
+              "type": "string"
+            }
+          ]
+        },
+        "includeOtherFields": false,
+        "options": {}
+      },
+      "id": "3505857c-bb08-4c6c-b181-7be771d53b87",
+      "name": "Email: Tool confusion",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        1340,
+        420
+      ]
+    },
+    {
+      "parameters": {
+        "mode": "manual",
+        "assignments": {
+          "assignments": [
+            {
+              "id": "29db4c53-99d7-4631-a011-04f0c11bb7da",
+              "name": "lead_id",
+              "value": "={{ $('Classify challenge').item.json.lead_id }}",
+              "type": "string"
+            },
+            {
+              "id": "5cab7a5e-a4d8-415e-a0f0-4ca34111607b",
+              "name": "email",
+              "value": "={{ $('Classify challenge').item.json.email }}",
+              "type": "string"
+            },
+            {
+              "id": "b04eb52d-d4d9-4c89-9964-42afefe3d6e3",
+              "name": "category",
+              "value": "unclassified",
+              "type": "string"
+            },
+            {
+              "id": "c0244225-18cd-40d1-9436-5381b024c6cb",
+              "name": "template_id",
+              "value": "T-GENERAL-01",
+              "type": "string"
+            },
+            {
+              "id": "d30aab97-1429-4873-954f-e16ac97288e0",
+              "name": "subject",
+              "value": "={{ $('Classify challenge').item.json.first_name }}, here's your free preview",
+              "type": "string"
+            },
+            {
+              "id": "e552b170-def6-4cab-b797-97129e9f2af1",
+              "name": "body",
+              "value": "=Hi {{ $('Classify challenge').item.json.first_name }},\n\nThanks for telling us about your study challenge. Your free preview has 5 prompt templates and one complete workflow, so you can see which part helps you most.\n\nGet the free preview: https://YOUR-SITE/free-preview\n\nReply to this email with one line about what gets in the way most, and we'll point you to the right part of the toolkit.\n\nThe toolkit gives you the system. The studying is still yours.\n",
+              "type": "string"
+            }
+          ]
+        },
+        "includeOtherFields": false,
+        "options": {}
+      },
+      "id": "ee678d69-a33b-44cc-a5db-c368724598b3",
+      "name": "Email: Unclassified",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        1340,
+        560
+      ]
+    },
+    {
+      "parameters": {
+        "sendTo": "={{ $json.email }}",
+        "subject": "={{ $json.subject }}",
+        "emailType": "text",
+        "message": "={{ $json.body }}",
+        "options": {
+          "appendAttribution": false
+        }
+      },
+      "id": "fed933ee-39c9-4257-903d-b296291b5906",
+      "name": "Send personalised email",
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.1,
+      "position": [
+        1580,
+        280
+      ],
+      "onError": "continueRegularOutput",
+      "webhookId": "95a5736c-68ca-4684-a33e-5902246cf1cf"
+    },
+    {
+      "parameters": {
+        "jsCode": "// n8n Code node: \"Prepare email log row\" (Run once for all items)\n// One webhook call = one lead, so exactly one template branch ran.\nconst branches = [\"Email: Time management\", \"Email: Lack of focus\", \"Email: Overwhelm\", \"Email: Tool confusion\", \"Email: Unclassified\"];\nlet tpl = null;\nfor (const n of branches) { if ($(n).isExecuted) { tpl = $(n).first().json; break; } }\nconst sent = $input.first().json;\nreturn [{ json: {\n  lead_id: tpl.lead_id,\n  email: tpl.email,\n  category: tpl.category,\n  template_id: tpl.template_id,\n  subject: tpl.subject,\n  sent_at: new Date().toISOString(),\n  status: sent.id ? 'sent' : 'failed',\n  gmail_message_id: sent.id || '',\n  error: sent.error ? (sent.error.message || JSON.stringify(sent.error)) : '',\n}}];\n"
+      },
+      "id": "21ae3228-fc3d-4067-ac7b-42a10fa23905",
+      "name": "Prepare email log row",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1800,
+        280
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "append",
+        "documentId": {
+          "__rl": true,
+          "value": "PASTE_YOUR_GOOGLE_SHEET_ID",
+          "mode": "id"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": "Email_Log",
+          "mode": "name"
+        },
+        "columns": {
+          "mappingMode": "autoMapInputData",
+          "value": {},
+          "matchingColumns": [],
+          "schema": []
+        },
+        "options": {}
+      },
+      "id": "ce8000f2-7616-4754-ba5c-57050713f5ef",
+      "name": "Log email sent",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        2020,
+        280
+      ]
+    }
+  ],
+  "connections": {
+    "Route by challenge type": {
+      "main": [
+        [
+          {
+            "node": "Email: Time management",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Email: Lack of focus",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Email: Overwhelm",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Email: Tool confusion",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Email: Unclassified",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Email: Time management": {
+      "main": [
+        [
+          {
+            "node": "Send personalised email",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Email: Lack of focus": {
+      "main": [
+        [
+          {
+            "node": "Send personalised email",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Email: Overwhelm": {
+      "main": [
+        [
+          {
+            "node": "Send personalised email",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Email: Tool confusion": {
+      "main": [
+        [
+          {
+            "node": "Send personalised email",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Email: Unclassified": {
+      "main": [
+        [
+          {
+            "node": "Send personalised email",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Get Free Preview form (webhook)": {
+      "main": [
+        [
+          {
+            "node": "Normalise & validate input",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Normalise & validate input": {
+      "main": [
+        [
+          {
+            "node": "Valid submission?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Valid submission?": {
+      "main": [
+        [
+          {
+            "node": "Classify challenge",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Log rejected submission",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Classify challenge": {
+      "main": [
+        [
+          {
+            "node": "Save lead to Google Sheets",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Save lead to Google Sheets": {
+      "main": [
+        [
+          {
+            "node": "Route by challenge type",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Send personalised email": {
+      "main": [
+        [
+          {
+            "node": "Prepare email log row",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Prepare email log row": {
+      "main": [
+        [
+          {
+            "node": "Log email sent",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "pinData": {},
+  "active": false
+}

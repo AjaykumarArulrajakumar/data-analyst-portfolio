@@ -1,0 +1,472 @@
+{
+ "name": "AI Revenue RCA assistant (easy run)",
+ "nodes": [
+  {
+   "parameters": {},
+   "id": "e903495c-7615-52c9-a9f6-5deee777363d",
+   "name": "Run now",
+   "type": "n8n-nodes-base.manualTrigger",
+   "typeVersion": 1,
+   "position": [
+    0,
+    200
+   ]
+  },
+  {
+   "parameters": {
+    "rule": {
+     "interval": [
+      {
+       "field": "weeks",
+       "triggerAtDay": [
+        1
+       ],
+       "triggerAtHour": 8
+      }
+     ]
+    }
+   },
+   "id": "4f12a524-54b3-5d72-b730-1503215d5a69",
+   "name": "Every Monday 08:00",
+   "type": "n8n-nodes-base.scheduleTrigger",
+   "typeVersion": 1.2,
+   "position": [
+    0,
+    400
+   ]
+  },
+  {
+   "parameters": {
+    "mode": "manual",
+    "includeOtherFields": false,
+    "options": {},
+    "assignments": {
+     "assignments": [
+      {
+       "id": "70e0efdf-3354-5051-a733-b28a00f57344",
+       "name": "mode",
+       "value": "replay_all",
+       "type": "string"
+      },
+      {
+       "id": "fa11f7b1-3e42-5ebd-ae99-ba1b426bf70c",
+       "name": "target_week",
+       "value": "",
+       "type": "string"
+      },
+      {
+       "id": "f394ad98-0ace-5218-a105-8405619a1272",
+       "name": "threshold_pct",
+       "value": 25,
+       "type": "number"
+      },
+      {
+       "id": "6f4c6ebe-591a-53ee-9b43-c7e7a7d3b0be",
+       "name": "baseline_weeks",
+       "value": 4,
+       "type": "number"
+      },
+      {
+       "id": "5c7ba0ec-70b9-5979-9b3d-d1f3c7bd19d0",
+       "name": "bank_holidays",
+       "value": "2010-12-27,2010-12-28,2011-01-03,2011-04-22,2011-04-25,2011-04-29,2011-05-02,2011-05-30,2011-08-29,2011-12-26,2011-12-27",
+       "type": "string"
+      },
+      {
+       "id": "427f2c95-df48-55a0-8a87-3eee9477cf1b",
+       "name": "use_ai",
+       "value": false,
+       "type": "boolean"
+      },
+      {
+       "id": "c1de1202-2ecb-5faa-9af1-bd9e44948e65",
+       "name": "ai_model",
+       "value": "gemini-2.5-flash",
+       "type": "string"
+      }
+     ]
+    }
+   },
+   "id": "59592349-7292-50b5-b958-ef50c6e02604",
+   "name": "Settings",
+   "type": "n8n-nodes-base.set",
+   "typeVersion": 3.4,
+   "position": [
+    220,
+    300
+   ]
+  },
+  {
+   "parameters": {
+    "jsCode": "// n8n Code node: \"Find what moved and why\" (Run once for all items)\n// Input: one item per week from weekly_facts.json, plus settings from the \"Settings\" node.\n// Output: one item per checked week with the change, ranked root causes and actions.\n// Every number here is computed from the data; the AI step later only rewrites it in words.\nconst S = $('Settings').first().json;\nconst THRESHOLD = Number(S.threshold_pct ?? 25) / 100;    // flag a week when revenue moves this much\nconst BASE_WEEKS = Number(S.baseline_weeks ?? 4);          // compare with the average of the previous N weeks\nconst HOLIDAYS = (S.bank_holidays ?? '').split(',').map((d) => d.trim()).filter(Boolean);\n\nconst weeks = $input.all().map((i) => i.json).sort((a, b) => a.week.localeCompare(b.week));\nconst lastWeek = weeks[weeks.length - 1].week;\nconst target = S.mode === 'replay_all' ? null : (S.target_week || lastWeek);\n\nconst mean = (xs) => xs.reduce((a, b) => a + b, 0) / (xs.length || 1);\nconst gbp = (v) => (v < 0 ? '-' : '') + 'GBP ' + Math.round(Math.abs(v)).toLocaleString('en-GB');\nconst pct = (v) => (v >= 0 ? '+' : '') + (v * 100).toFixed(1) + '%';\nconst addDays = (iso, n) => { const d = new Date(iso + 'T00:00:00Z'); d.setUTCDate(d.getUTCDate() + n); return d.toISOString().slice(0, 10); };\n\nconst ACTIONS = {\n  calendar: 'Expected dip from fewer trading days. Compare with the same holiday week, plan stock and staffing around bank holidays, and do not react to it as a demand problem.',\n  reversal: 'An order was placed and cancelled in the same week. Exclude both from sales reporting, and add a check that holds any order far above a customer\\'s normal size for review before it is booked.',\n  large_order: 'One order drove the change. Confirm it is real demand, agree delivery capacity with the customer, and leave this week out of the baseline so it does not inflate next week\\'s target.',\n  cancellations: 'Cancellations were unusually high. Review the largest cancelled orders with the customers involved and record a reason code for each one.',\n  volume_down: 'Fewer orders came in. Check whether regular customers went quiet, and contact the largest accounts that ordered in the baseline weeks but not this week.',\n  volume_up: 'More orders came in. Check stock cover for the fastest-moving items so the extra demand does not turn into stockouts.',\n  aov: 'Basket size changed. Check pricing, promotions and product mix for the items behind the change.',\n  country: 'One market moved most of the total. Check with the main accounts and shipping for that country.',\n  partial: 'The week is incomplete in the data. Wait for the full week before drawing conclusions.',\n  closure: 'First week back after the shop was closed, compared with busier weeks before the break. Judge it against the same week last year instead, and do not treat it as lost demand.',\n  customer: 'One account drove most of the change. Ask the account manager whether it is a one-off or a new buying pattern, and keep it out of next week\\'s target.',\n  new_customers: 'First-time buyers drove the change. Find where they came from (campaign, referral or marketplace) and follow up to win a second order.',\n  guest: 'Guest checkouts with no customer ID drove the change, so the buyers cannot be traced. Capture an account or email at checkout so these sales can be explained next time.',\n};\n\n// A largest order cancelled in the same week (same customer, same value) is a reversal, not demand.\nconst reversedValue = (x) => {\n  const o = x.top_order ?? {}, c = x.cancel ?? {};\n  return o.customer && c.top_cancel_customer === o.customer && Math.abs(c.top_cancel_value - o.revenue) < 0.01 * o.revenue ? o.revenue : 0;\n};\nconst clean = (x) => x.revenue - reversedValue(x);   // baseline weeks are cleaned of reversals\n\nconst out = [];\nfor (let i = BASE_WEEKS; i < weeks.length; i++) {\n  const w = weeks[i];\n  if (target && w.week !== target) continue;\n  const base = weeks.slice(i - BASE_WEEKS, i);\n  const net = (x) => x.revenue - (x.cancel?.cancel_value ?? 0);\n  const b = {\n    revenue: mean(base.map(clean)), net: mean(base.map(net)),\n    orders: mean(base.map((x) => x.orders)), days: mean(base.map((x) => x.trading_days)),\n    cancel: mean(base.map((x) => x.cancel?.cancel_value ?? 0)),\n    topOrder: mean(base.map((x) => (reversedValue(x) ? 0 : x.top_order?.revenue ?? 0))),\n  };\n  b.aov = b.revenue / b.orders;\n  b.newRev = mean(base.map((x) => (x.new_customer_revenue ?? 0) - (reversedValue(x) && x.top_order.customer === x.customer_swing?.customer ? reversedValue(x) : 0)));\n  const aov = w.revenue / w.orders;\n  const delta = w.revenue - b.revenue;\n  const chg = delta / b.revenue;\n  const netChg = (net(w) - b.net) / b.net;\n  const holidays = HOLIDAYS.filter((d) => d >= w.week && d <= addDays(w.week, 6));\n  const flagged = Math.abs(chg) >= THRESHOLD || Math.abs(netChg) >= THRESHOLD;\n\n  const causes = [];\n  // 1. Calendar: fewer trading days (bank holidays, or the last week of the file)\n  const missingDays = b.days - w.trading_days;\n  if (missingDays >= 0.75) {\n    const partial = w.week === lastWeek;\n    causes.push({\n      type: partial ? 'partial' : 'calendar',\n      impact: -(b.revenue / b.days) * missingDays,\n      evidence: partial\n        ? `Only ${w.trading_days} trading days in the file for this week (usual ${b.days.toFixed(1)}): the data ends mid-week.`\n        : `${w.trading_days} trading days vs a usual ${b.days.toFixed(1)}` + (holidays.length ? `; UK bank holiday(s): ${holidays.join(', ')}` : '') + '.',\n    });\n  }\n  // 1b. Closure: the previous week is missing because the shop did not trade\n  const prevWeek = weeks[i - 1].week;\n  if (addDays(prevWeek, 7) !== w.week) {\n    causes.push({ type: 'closure', impact: delta,\n      evidence: `No sales were recorded between ${addDays(prevWeek, 7)} and ${addDays(w.week, -1)}: this is the first week back after a closure, and the comparison weeks include the busy run-up to it.` });\n  }\n  // 2. One very large order (and whether it was reversed in the same week)\n  const to = w.top_order ?? {};\n  const c = w.cancel ?? {};\n  if (to.revenue > Math.max(3 * b.topOrder, 0.1 * w.revenue)) {\n    const reversed = c.top_cancel_customer === to.customer && Math.abs(c.top_cancel_value - to.revenue) < 0.01 * to.revenue;\n    causes.push({\n      type: reversed ? 'reversal' : 'large_order',\n      impact: to.revenue - b.topOrder,\n      evidence: `Order ${to.invoice} from ${to.customer ? 'customer ' + to.customer : 'a guest checkout (no customer ID)'} (${to.country}) was ${gbp(to.revenue)}, ${(100 * to.revenue / w.revenue).toFixed(0)}% of the week, vs a usual largest order of ${gbp(b.topOrder)}. Main line: ${to.top_qty.toLocaleString('en-GB')} x ${to.top_item}.`\n        + (reversed ? ` It was cancelled the same week (${c.top_cancel_invoice}, ${gbp(c.top_cancel_value)}), so net sales did not change.` : ''),\n    });\n  }\n  // 3. Cancellations well above normal (skip the part already explained by a reversal)\n  const revInWeek = causes.some((x) => x.type === 'reversal') ? c.top_cancel_value : 0;\n  const extraCancel = (c.cancel_value ?? 0) - revInWeek - b.cancel;\n  if (extraCancel > Math.max(15000, b.cancel)) {\n    causes.push({\n      type: 'cancellations', impact: -extraCancel,\n      evidence: `Cancellations were ${gbp(c.cancel_value)} across ${c.cancel_orders} orders vs ${gbp(b.cancel)} usually. Largest: ${c.top_cancel_invoice} for ${gbp(c.top_cancel_value)} (${c.top_cancel_item}).`,\n    });\n  }\n  // 4. Volume vs basket size\n  const dOrders = (w.orders - b.orders) * b.aov;\n  const dAov = w.orders * (aov - b.aov);\n  causes.push({ type: dOrders < 0 ? 'volume_down' : 'volume_up', impact: dOrders,\n    evidence: `${w.orders} orders vs ${b.orders.toFixed(0)} usually (${pct(w.orders / b.orders - 1)}).` });\n  causes.push({ type: 'aov', impact: dAov,\n    evidence: `Average order ${gbp(aov)} vs ${gbp(b.aov)} usually (${pct(aov / b.aov - 1)}).` });\n  // 5. Country that moved most\n  const names = new Set([...Object.keys(w.countries), ...base.flatMap((x) => Object.keys(x.countries))]);\n  const moves = [...names].map((n) => ({ n, d: (w.countries[n] ?? 0) - mean(base.map((x) => x.countries[n] ?? 0)) }))\n    .sort((a, b2) => Math.abs(b2.d) - Math.abs(a.d));\n  const topMove = moves[0];\n  if (topMove && topMove.n !== 'United Kingdom' && Math.abs(topMove.d) > 0.3 * Math.abs(delta)) {\n    causes.push({ type: 'country', impact: topMove.d,\n      evidence: `${topMove.n} changed by ${gbp(topMove.d)}, ${(100 * Math.abs(topMove.d) / Math.abs(delta)).toFixed(0)}% of the total change.` });\n  }\n\n  // 6. One customer's spend against their own previous weeks\n  const sw = w.customer_swing ?? {};\n  const orderCauseCustomer = causes.find((x) => ['reversal', 'large_order'].includes(x.type)) ? to.customer : null;\n  const reversedBefore = base.some((x) => reversedValue(x) && x.top_order.customer === sw.customer);  // their baseline was a reversed order\n  if (!revInWeek && !reversedBefore && sw.customer && sw.customer !== orderCauseCustomer && Math.abs(sw.swing) > 0.25 * Math.abs(delta)) {\n    causes.push({ type: 'customer', impact: sw.swing,\n      evidence: `Customer ${sw.customer} spent ${gbp(sw.revenue)} vs an average of ${gbp(sw.base)} in the previous ${BASE_WEEKS} weeks.` });\n  }\n  // 7. First-time buyers and guest checkouts\n  const dNew = (w.new_customer_revenue ?? 0) - b.newRev;\n  if (!revInWeek && Math.abs(dNew) > 0.25 * Math.abs(delta)) {\n    causes.push({ type: 'new_customers', impact: dNew,\n      evidence: `First-time customers spent ${gbp(w.new_customer_revenue)} vs ${gbp(b.newRev)} usually.` });\n  }\n  const dGuest = (w.guest_revenue ?? 0) - mean(base.map((x) => x.guest_revenue ?? 0));\n  if (Math.abs(dGuest) > 0.25 * Math.abs(delta)) {\n    causes.push({ type: 'guest', impact: dGuest,\n      evidence: `Guest checkouts (no customer ID) brought ${gbp(w.guest_revenue)} vs ${gbp(mean(base.map((x) => x.guest_revenue ?? 0)))} usually.` });\n  }\n\n  // Rank: specific causes (calendar, one order, cancellations, a country) before the general volume and basket split\n  const specific = ['closure', 'calendar', 'partial', 'reversal', 'large_order', 'cancellations', 'country', 'customer', 'new_customers', 'guest'];\n  const sameDir = (x) => Math.sign(x.impact) === Math.sign(delta) || ['reversal', 'cancellations', 'partial', 'closure'].includes(x.type);\n  const ranked = causes.filter(sameDir).sort((a, b2) =>\n    (specific.includes(b2.type) && Math.abs(b2.impact) > 0.3 * Math.abs(delta)) - (specific.includes(a.type) && Math.abs(a.impact) > 0.3 * Math.abs(delta))\n    || Math.abs(b2.impact) - Math.abs(a.impact));\n  const top = ranked.slice(0, 3).map((x) => ({ ...x, impact: Math.round(x.impact), share_of_change: +(Math.abs(x.impact) / Math.abs(delta)).toFixed(2), action: ACTIONS[x.type] }));\n  const lead = top[0];\n  const confidence = !lead ? 'low' : (lead.share_of_change >= 0.6 && specific.includes(lead.type)) ? 'high' : lead.share_of_change >= 0.4 ? 'medium' : 'low';\n\n  out.push({ json: {\n    week: w.week, flagged, revenue: Math.round(w.revenue), baseline: Math.round(b.revenue),\n    change_pct: +(chg * 100).toFixed(1), net_change_pct: +(netChg * 100).toFixed(1),\n    orders: w.orders, baseline_orders: Math.round(b.orders), trading_days: w.trading_days,\n    bank_holidays: holidays.join(', '), root_causes: flagged ? top : [], lead_cause: flagged && lead ? lead.type : '',\n    confidence: flagged ? confidence : '',\n    headline: flagged\n      ? `Week of ${w.week}: revenue ${pct(chg)} vs the previous ${BASE_WEEKS}-week average (${gbp(w.revenue)} vs ${gbp(b.revenue)}). Net of cancellations: ${pct(netChg)}.`\n      : `Week of ${w.week}: revenue ${pct(chg)}, within the normal range. No action needed.`,\n  }});\n}\nreturn out;\n"
+   },
+   "id": "48286a0a-0efd-534f-9881-75b961c9b33c",
+   "name": "Find what moved and why",
+   "type": "n8n-nodes-base.code",
+   "typeVersion": 2,
+   "position": [
+    1100,
+    300
+   ]
+  },
+  {
+   "parameters": {
+    "mode": "runOnceForEachItem",
+    "jsCode": "// n8n Code node: \"Draft summary and AI prompt\" (Run once for each item)\n// Writes a plain-English summary from the computed causes (works with no AI key),\n// and the prompt the AI step uses to rewrite it. The AI only sees these facts.\nconst r = $json;\nconst NAMES = {\n  closure: 'shop closure', calendar: 'fewer trading days (bank holiday)', partial: 'incomplete week in the data',\n  reversal: 'one order placed and cancelled in the same week', large_order: 'one unusually large order',\n  cancellations: 'high cancellations', volume_down: 'fewer orders', volume_up: 'more orders', aov: 'change in average order value',\n  country: 'one country', customer: 'one customer', new_customers: 'first-time customers', guest: 'guest checkouts',\n};\nconst causes = r.root_causes || [];\nconst lead = causes[0];\nconst template = [\n  r.headline,\n  lead ? `Most likely root cause (${r.confidence} confidence): ${NAMES[lead.type]}. ${lead.evidence}` : '',\n  ...causes.slice(1).map((c, i) => `Also contributing (${i + 2}): ${NAMES[c.type]}. ${c.evidence}`),\n  lead ? `Recommended action: ${lead.action}` : '',\n].filter(Boolean).join('\\n');\n\nconst prompt = `You are a business analyst writing a weekly revenue note for an online gift retailer's managers.\nUse ONLY the facts in the JSON below. Do not add numbers, causes or events that are not in it.\nIf confidence is \"low\", say the cause is uncertain and what to check next.\nWrite: one sentence on what happened, one on the most likely root cause with its evidence,\none on any second cause, and one recommended action. Plain English, under 110 words, no symbols or emojis.\nFACTS:\n${JSON.stringify({ headline: r.headline, confidence: r.confidence, causes: causes.map((c) => ({ cause: NAMES[c.type], share_of_change: c.share_of_change, evidence: c.evidence, action: c.action })) })}`;\n\nreturn { json: { ...r, summary_template: template, ai_prompt: prompt, use_ai: $('Settings').first().json.use_ai === true } };\n"
+   },
+   "id": "6e5b3ef7-d39f-5f57-ba36-98ee6731bb3a",
+   "name": "Draft summary and AI prompt",
+   "type": "n8n-nodes-base.code",
+   "typeVersion": 2,
+   "position": [
+    1320,
+    300
+   ]
+  },
+  {
+   "parameters": {
+    "options": {},
+    "conditions": {
+     "options": {
+      "caseSensitive": true,
+      "leftValue": "",
+      "typeValidation": "loose",
+      "version": 2
+     },
+     "combinator": "and",
+     "conditions": [
+      {
+       "id": "c1",
+       "leftValue": "={{ $json.flagged }}",
+       "rightValue": "",
+       "operator": {
+        "type": "boolean",
+        "operation": "true",
+        "singleValue": true
+       }
+      },
+      {
+       "id": "c2",
+       "leftValue": "={{ $json.use_ai }}",
+       "rightValue": "",
+       "operator": {
+        "type": "boolean",
+        "operation": "true",
+        "singleValue": true
+       }
+      }
+     ]
+    }
+   },
+   "id": "aac61e61-b394-5b73-97a8-9d2592968221",
+   "name": "Flagged and AI on?",
+   "type": "n8n-nodes-base.if",
+   "typeVersion": 2.2,
+   "position": [
+    1540,
+    300
+   ]
+  },
+  {
+   "parameters": {
+    "method": "POST",
+    "url": "=https://generativelanguage.googleapis.com/v1beta/models/{{ $('Settings').first().json.ai_model }}:generateContent",
+    "authentication": "genericCredentialType",
+    "genericAuthType": "httpHeaderAuth",
+    "sendBody": true,
+    "specifyBody": "json",
+    "jsonBody": "={{ JSON.stringify({ contents: [{ parts: [{ text: $json.ai_prompt }] }], generationConfig: { temperature: 0.2 } }) }}",
+    "options": {
+     "timeout": 30000
+    }
+   },
+   "id": "97c96657-a7f2-54ba-9b8d-39686d910faf",
+   "name": "Ask Gemini to write the note",
+   "type": "n8n-nodes-base.httpRequest",
+   "typeVersion": 4.2,
+   "position": [
+    1760,
+    200
+   ],
+   "onError": "continueRegularOutput",
+   "notes": "Credential: Header Auth, name x-goog-api-key, value = your Gemini API key."
+  },
+  {
+   "parameters": {
+    "mode": "runOnceForEachItem",
+    "jsCode": "// If the AI call failed or returned nothing, keep the rule template so the report never goes out empty.\nconst src = $('Draft summary and AI prompt').item.json;\nconst text = $json.candidates?.[0]?.content?.parts?.[0]?.text?.trim();\nreturn { json: { ...src, ai_summary: text || '', ai_error: text ? '' : ($json.error?.message || 'no text returned') } };\n"
+   },
+   "id": "3f37ce20-31b4-5fe3-9749-60995aa5a8e7",
+   "name": "Keep AI text (or fall back)",
+   "type": "n8n-nodes-base.code",
+   "typeVersion": 2,
+   "position": [
+    1980,
+    200
+   ]
+  },
+  {
+   "parameters": {},
+   "id": "7a734a30-8da1-57eb-b13b-a4806ecf0739",
+   "name": "Merge AI and rule summaries",
+   "type": "n8n-nodes-base.merge",
+   "typeVersion": 3,
+   "position": [
+    2200,
+    300
+   ]
+  },
+  {
+   "parameters": {
+    "jsCode": "// n8n Code node: \"Build weekly report and run log\" (Run once for all items)\n// One Markdown report covering every flagged week, plus one log row per checked week.\nconst items = $input.all().map((i) => i.json);\nconst S = $('Settings').first().json;\nconst flagged = items.filter((x) => x.flagged).sort((a, b) => a.week.localeCompare(b.week));\nconst lines = [\n  `# Revenue RCA report`,\n  ``,\n  `Checked ${items.length} week(s); ${flagged.length} moved more than ${S.threshold_pct}% against the previous ${S.baseline_weeks}-week average.`,\n  ``,\n];\nfor (const f of flagged) {\n  const text = f.ai_summary || f.summary_template;\n  lines.push(`## Week of ${f.week} (${f.change_pct > 0 ? '+' : ''}${f.change_pct}%, confidence: ${f.confidence})`, '', text, '',\n    `Summary written by: ${f.ai_summary ? 'AI step (' + S.ai_model + ')' : 'rule template (no AI key set)'}`, '');\n}\nconst report = lines.join('\\n');\nconst log = items.map((x) => ({\n  week: x.week, flagged: x.flagged, revenue: x.revenue, baseline: x.baseline, change_pct: x.change_pct,\n  net_change_pct: x.net_change_pct, lead_cause: x.lead_cause, confidence: x.confidence,\n  causes: (x.root_causes || []).map((c) => `${c.type} (${Math.round(c.share_of_change * 100)}%)`).join('; '),\n  action: x.root_causes?.[0]?.action ?? '',\n}));\nreturn [{ json: { report, log, flagged_weeks: flagged.length, checked_weeks: items.length } }];\n"
+   },
+   "id": "1dbf0536-7fb6-5389-ab52-daf780524341",
+   "name": "Build weekly report and run log",
+   "type": "n8n-nodes-base.code",
+   "typeVersion": 2,
+   "position": [
+    2420,
+    300
+   ]
+  },
+  {
+   "parameters": {
+    "operation": "toText",
+    "sourceProperty": "report",
+    "options": {
+     "fileName": "rca_report.md"
+    }
+   },
+   "id": "87580937-89d9-5fc9-a6c2-42c67b3211d7",
+   "name": "Report to Markdown file",
+   "type": "n8n-nodes-base.convertToFile",
+   "typeVersion": 1.1,
+   "position": [
+    2640,
+    200
+   ]
+  },
+  {
+   "parameters": {
+    "fieldToSplitOut": "log",
+    "options": {}
+   },
+   "id": "9f038dda-ca73-5307-89dd-8d97dd577447",
+   "name": "One row per week",
+   "type": "n8n-nodes-base.splitOut",
+   "typeVersion": 1,
+   "position": [
+    2640,
+    420
+   ]
+  },
+  {
+   "parameters": {
+    "options": {
+     "fileName": "rca_run_log.csv"
+    }
+   },
+   "id": "4e57cffd-364f-5474-9190-f641e6d6b6cb",
+   "name": "Log to CSV",
+   "type": "n8n-nodes-base.convertToFile",
+   "typeVersion": 1.1,
+   "position": [
+    2860,
+    420
+   ]
+  },
+  {
+   "parameters": {
+    "sendTo": "you@example.com",
+    "subject": "=Weekly revenue RCA: {{ $('Build weekly report and run log').first().json.flagged_weeks }} week(s) flagged",
+    "emailType": "text",
+    "message": "={{ $('Build weekly report and run log').first().json.report }}",
+    "options": {}
+   },
+   "id": "77bd9a04-7a17-56e2-95a0-b9c6ad0caa28",
+   "name": "Email the report (connect Gmail)",
+   "type": "n8n-nodes-base.gmail",
+   "typeVersion": 2.1,
+   "position": [
+    3080,
+    200
+   ],
+   "disabled": true
+  },
+  {
+   "parameters": {
+    "jsCode": "// n8n Code node: \"Load weekly facts\" (Run once for all items)\n// The 53 weekly fact rows that sql/weekly_facts.sql (DuckDB) built from the UCI Online Retail data,\n// stored here so the workflow runs anywhere (n8n Cloud, Desktop or Docker) with no file access.\nconst weeks = [{\"week\":\"2010-11-29\",\"revenue\":185427.83,\"orders\":425,\"customers\":303,\"trading_days\":4,\"countries\":{\"United Kingdom\":169550.5,\"Germany\":3449.05,\"EIRE\":3154.73,\"France\":2808.16,\"Norway\":1919.14,\"Lithuania\":1598.06,\"Spain\":620.0,\"Italy\":427.8,\"Australia\":358.25,\"Belgium\":346.1,\"Japan\":320.08,\"Switzerland\":303.4,\"Poland\":248.16,\"Netherlands\":192.6,\"Portugal\":131.8},\"top_customer\":{\"customer\":\"15061\",\"country\":\"United Kingdom\",\"revenue\":9407.34},\"top_order\":{\"invoice\":\"536982\",\"customer\":null,\"country\":\"United Kingdom\",\"revenue\":10661.69,\"top_item\":\"RED WOOLLY HOTTIE WHITE HEART.\",\"top_qty\":108},\"cancel\":{\"cancel_value\":3580.58,\"cancel_orders\":43,\"top_cancel_invoice\":\"C536850\",\"top_cancel_value\":1192.2,\"top_cancel_item\":\"CHRISTMAS LIGHTS 10 SANTAS \",\"top_cancel_customer\":\"14213\"},\"customer_swing\":{},\"new_customer_revenue\":149386.33,\"guest_revenue\":36041.5},{\"week\":\"2010-12-06\",\"revenue\":329936.81,\"orders\":530,\"customers\":406,\"trading_days\":6,\"countries\":{\"United Kingdom\":303552.03,\"Japan\":7384.99,\"Germany\":4595.44,\"France\":4554.16,\"EIRE\":3284.1,\"Norway\":1867.98,\"Portugal\":1844.67,\"Denmark\":1281.5,\"Iceland\":711.79,\"Channel Islands\":363.53,\"Australia\":258.9,\"Spain\":174.72,\"Lithuania\":63.0},\"top_customer\":{\"customer\":\"18102\",\"country\":\"United Kingdom\",\"revenue\":27834.61},\"top_order\":{\"invoice\":\"537659\",\"customer\":\"18102\",\"country\":\"United Kingdom\",\"revenue\":15885.49,\"top_item\":\"VINTAGE UNION JACK MEMOBOARD\",\"top_qty\":1008},\"cancel\":{\"cancel_value\":59649.78,\"cancel_orders\":107,\"top_cancel_invoice\":\"C537651\",\"top_cancel_value\":13541.33,\"top_cancel_item\":\"AMAZON FEE\",\"top_cancel_customer\":\"15514\"},\"customer_swing\":{\"customer\":\"18102\",\"revenue\":27834.61,\"base\":0.0,\"swing\":27834.61},\"new_customer_revenue\":166882.14,\"guest_revenue\":116489.09},{\"week\":\"2010-12-13\",\"revenue\":216012.2,\"orders\":444,\"customers\":336,\"trading_days\":6,\"countries\":{\"United Kingdom\":198597.17,\"Germany\":5173.14,\"Sweden\":3834.3,\"EIRE\":2542.28,\"Cyprus\":1590.82,\"Spain\":1049.01,\"Finland\":892.8,\"Belgium\":625.16,\"France\":551.12,\"Portugal\":463.5,\"Australia\":415.7,\"Austria\":277.2},\"top_customer\":{\"customer\":\"16029\",\"country\":\"United Kingdom\",\"revenue\":8361.6},\"top_order\":{\"invoice\":\"538877\",\"customer\":null,\"country\":\"United Kingdom\",\"revenue\":12681.58,\"top_item\":\"REGENCY CAKESTAND 3 TIER\",\"top_qty\":213},\"cancel\":{\"cancel_value\":8960.03,\"cancel_orders\":124,\"top_cancel_invoice\":\"C539329\",\"top_cancel_value\":1491.0,\"top_cancel_item\":\"WHITE HANGING HEART T-LIGHT HOLDER\",\"top_cancel_customer\":\"16013\"},\"customer_swing\":{\"customer\":\"18102\",\"revenue\":0.0,\"base\":13917.31,\"swing\":-13917.31},\"new_customer_revenue\":89543.49,\"guest_revenue\":52241.47},{\"week\":\"2010-12-20\",\"revenue\":92369.3,\"orders\":160,\"customers\":86,\"trading_days\":4,\"countries\":{\"United Kingdom\":76569.28,\"Netherlands\":8591.88,\"Germany\":2023.51,\"France\":1702.87,\"EIRE\":1052.15,\"Switzerland\":1001.52,\"Belgium\":838.65,\"Italy\":383.7,\"Bahrain\":205.74},\"top_customer\":{\"customer\":\"14646\",\"country\":\"Netherlands\",\"revenue\":8591.88},\"top_order\":{\"invoice\":\"539750\",\"customer\":null,\"country\":\"United Kingdom\",\"revenue\":18745.86,\"top_item\":\"REGENCY CAKESTAND 3 TIER\",\"top_qty\":215},\"cancel\":{\"cancel_value\":2598.73,\"cancel_orders\":52,\"top_cancel_invoice\":\"C539576\",\"top_cancel_value\":707.06,\"top_cancel_item\":\"WHITE HANGING HEART T-LIGHT HOLDER\",\"top_cancel_customer\":\"14911\"},\"customer_swing\":{\"customer\":\"18102\",\"revenue\":0.0,\"base\":9278.2,\"swing\":-9278.2},\"new_customer_revenue\":24248.49,\"guest_revenue\":46260.19},{\"week\":\"2011-01-03\",\"revenue\":133658.19,\"orders\":242,\"customers\":207,\"trading_days\":5,\"countries\":{\"United Kingdom\":116114.0,\"Australia\":7154.38,\"Germany\":3976.13,\"France\":3369.29,\"Spain\":1138.67,\"Portugal\":1100.16,\"Sweden\":547.56,\"EIRE\":258.0},\"top_customer\":{\"customer\":\"12415\",\"country\":\"Australia\",\"revenue\":7011.38},\"top_order\":{\"invoice\":\"540267\",\"customer\":\"12415\",\"country\":\"Australia\",\"revenue\":7011.38,\"top_item\":\"SET OF 3 CAKE TINS PANTRY DESIGN \",\"top_qty\":576},\"cancel\":{\"cancel_value\":39937.26,\"cancel_orders\":58,\"top_cancel_invoice\":\"C540117\",\"top_cancel_value\":16888.02,\"top_cancel_item\":\"AMAZON FEE\",\"top_cancel_customer\":\"13680\"},\"customer_swing\":{\"customer\":\"12415\",\"revenue\":7011.38,\"base\":0.0,\"swing\":7011.38},\"new_customer_revenue\":47340.37,\"guest_revenue\":18792.92},{\"week\":\"2011-01-10\",\"revenue\":193362.04,\"orders\":258,\"customers\":212,\"trading_days\":6,\"countries\":{\"United Kingdom\":147688.38,\"EIRE\":16774.72,\"Netherlands\":10389.06,\"Spain\":6280.15,\"France\":5956.76,\"Germany\":2364.71,\"Italy\":1608.66,\"Australia\":721.1,\"Belgium\":651.16,\"Cyprus\":547.5,\"Israel\":379.84},\"top_customer\":{\"customer\":\"15749\",\"country\":\"United Kingdom\",\"revenue\":22998.4},\"top_order\":{\"invoice\":\"541220\",\"customer\":\"14156\",\"country\":\"EIRE\",\"revenue\":16774.72,\"top_item\":\"REGENCY CAKESTAND 3 TIER\",\"top_qty\":384},\"cancel\":{\"cancel_value\":2367.08,\"cancel_orders\":58,\"top_cancel_invoice\":\"C540852\",\"top_cancel_value\":419.4,\"top_cancel_item\":\"SET/4 WHITE RETRO STORAGE CUBES \",\"top_cancel_customer\":\"15197\"},\"customer_swing\":{\"customer\":\"15749\",\"revenue\":22998.4,\"base\":0.0,\"swing\":22998.4},\"new_customer_revenue\":63189.45,\"guest_revenue\":38647.1},{\"week\":\"2011-01-17\",\"revenue\":215533.18,\"orders\":232,\"customers\":187,\"trading_days\":6,\"countries\":{\"United Kingdom\":181925.48,\"Netherlands\":16087.62,\"Switzerland\":3604.63,\"France\":3516.07,\"EIRE\":3222.42,\"Portugal\":2271.62,\"Germany\":1512.42,\"Spain\":793.97,\"Australia\":757.55,\"Finland\":661.58,\"Poland\":613.22,\"Italy\":341.0,\"Belgium\":225.6},\"top_customer\":{\"customer\":\"12346\",\"country\":\"United Kingdom\",\"revenue\":77183.6},\"top_order\":{\"invoice\":\"541431\",\"customer\":\"12346\",\"country\":\"United Kingdom\",\"revenue\":77183.6,\"top_item\":\"MEDIUM CERAMIC TOP STORAGE JAR\",\"top_qty\":74215},\"cancel\":{\"cancel_value\":81750.27,\"cancel_orders\":55,\"top_cancel_invoice\":\"C541433\",\"top_cancel_value\":77183.6,\"top_cancel_item\":\"MEDIUM CERAMIC TOP STORAGE JAR\",\"top_cancel_customer\":\"12346\"},\"customer_swing\":{\"customer\":\"12346\",\"revenue\":77183.6,\"base\":0.0,\"swing\":77183.6},\"new_customer_revenue\":116424.98,\"guest_revenue\":39775.2},{\"week\":\"2011-01-24\",\"revenue\":125170.79,\"orders\":292,\"customers\":244,\"trading_days\":6,\"countries\":{\"United Kingdom\":97980.42,\"Germany\":6725.37,\"Sweden\":2938.76,\"Greece\":2661.24,\"Hong Kong\":2439.76,\"Singapore\":2053.07,\"Spain\":1873.3,\"Lebanon\":1693.88,\"EIRE\":1649.05,\"France\":1306.03,\"Portugal\":683.93,\"Channel Islands\":675.58,\"Switzerland\":626.6,\"Iceland\":475.39,\"Italy\":452.85,\"Australia\":384.68,\"Belgium\":323.44,\"Finland\":227.44},\"top_customer\":{\"customer\":\"17404\",\"country\":\"Sweden\",\"revenue\":2938.76},\"top_order\":{\"invoice\":\"542428\",\"customer\":\"17404\",\"country\":\"Sweden\",\"revenue\":2938.76,\"top_item\":\"MINI PAINT SET VINTAGE \",\"top_qty\":576},\"cancel\":{\"cancel_value\":6033.98,\"cancel_orders\":66,\"top_cancel_invoice\":\"C542348\",\"top_cancel_value\":1715.85,\"top_cancel_item\":\"Manual\",\"top_cancel_customer\":\"12539\"},\"customer_swing\":{\"customer\":\"12346\",\"revenue\":0.0,\"base\":19295.9,\"swing\":-19295.9},\"new_customer_revenue\":51150.79,\"guest_revenue\":19882.02},{\"week\":\"2011-01-31\",\"revenue\":125990.68,\"orders\":297,\"customers\":247,\"trading_days\":6,\"countries\":{\"United Kingdom\":109837.89,\"France\":5980.94,\"Germany\":4434.0,\"EIRE\":1830.43,\"Spain\":906.23,\"Switzerland\":693.33,\"Austria\":518.36,\"Sweden\":509.5,\"Netherlands\":348.93,\"Poland\":337.2,\"Norway\":334.4,\"Belgium\":213.9,\"Japan\":45.57},\"top_customer\":{\"customer\":\"16684\",\"country\":\"United Kingdom\",\"revenue\":6549.12},\"top_order\":{\"invoice\":\"543099\",\"customer\":\"16684\",\"country\":\"United Kingdom\",\"revenue\":6549.12,\"top_item\":\"LUNCH BOX I LOVE LONDON\",\"top_qty\":800},\"cancel\":{\"cancel_value\":2348.5,\"cancel_orders\":55,\"top_cancel_invoice\":\"C542738\",\"top_cancel_value\":419.4,\"top_cancel_item\":\"SET/4 WHITE RETRO STORAGE CUBES \",\"top_cancel_customer\":\"13089\"},\"customer_swing\":{\"customer\":\"12346\",\"revenue\":0.0,\"base\":19295.9,\"swing\":-19295.9},\"new_customer_revenue\":39968.99,\"guest_revenue\":19895.45},{\"week\":\"2011-02-07\",\"revenue\":107080.7,\"orders\":222,\"customers\":183,\"trading_days\":6,\"countries\":{\"United Kingdom\":92585.26,\"Japan\":5735.24,\"Germany\":2876.8,\"Cyprus\":1993.96,\"Netherlands\":1306.28,\"France\":978.44,\"Spain\":762.11,\"Belgium\":315.81,\"Poland\":266.85,\"Australia\":259.95},\"top_customer\":{\"customer\":\"18102\",\"country\":\"United Kingdom\",\"revenue\":10535.48},\"top_order\":{\"invoice\":\"543379\",\"customer\":\"18102\",\"country\":\"United Kingdom\",\"revenue\":6155.72,\"top_item\":\"VINTAGE UNION JACK MEMOBOARD\",\"top_qty\":504},\"cancel\":{\"cancel_value\":4783.77,\"cancel_orders\":87,\"top_cancel_invoice\":\"C543789\",\"top_cancel_value\":1132.08,\"top_cancel_item\":\"Manual\",\"top_cancel_customer\":\"17450\"},\"customer_swing\":{\"customer\":\"12346\",\"revenue\":0.0,\"base\":19295.9,\"swing\":-19295.9},\"new_customer_revenue\":25950.61,\"guest_revenue\":19065.28},{\"week\":\"2011-02-14\",\"revenue\":143734.46,\"orders\":296,\"customers\":236,\"trading_days\":6,\"countries\":{\"United Kingdom\":110220.15,\"Australia\":14022.92,\"EIRE\":7927.03,\"France\":2399.86,\"Channel Islands\":1784.71,\"Cyprus\":1698.9,\"Germany\":1495.47,\"Belgium\":1119.2,\"United Arab Emirates\":889.24,\"Israel\":779.1,\"Spain\":446.16,\"Denmark\":399.22,\"Norway\":296.5,\"Italy\":256.0},\"top_customer\":{\"customer\":\"12415\",\"country\":\"Australia\",\"revenue\":14022.92},\"top_order\":{\"invoice\":\"543989\",\"customer\":\"12415\",\"country\":\"Australia\",\"revenue\":14022.92,\"top_item\":\"REGENCY CAKESTAND 3 TIER\",\"top_qty\":480},\"cancel\":{\"cancel_value\":4069.88,\"cancel_orders\":52,\"top_cancel_invoice\":\"C544047\",\"top_cancel_value\":1435.79,\"top_cancel_item\":\"Manual\",\"top_cancel_customer\":\"17095\"},\"customer_swing\":{\"customer\":\"12346\",\"revenue\":0.0,\"base\":19295.9,\"swing\":-19295.9},\"new_customer_revenue\":34226.36,\"guest_revenue\":17684.06},{\"week\":\"2011-02-21\",\"revenue\":148710.78,\"orders\":290,\"customers\":245,\"trading_days\":6,\"countries\":{\"United Kingdom\":116043.61,\"Netherlands\":21491.18,\"Germany\":3106.99,\"EIRE\":2491.28,\"Switzerland\":1519.67,\"France\":1297.18,\"Portugal\":973.65,\"Cyprus\":641.38,\"Australia\":412.55,\"Belgium\":382.21,\"Finland\":205.16,\"Saudi Arabia\":145.92},\"top_customer\":{\"customer\":\"14646\",\"country\":\"Netherlands\",\"revenue\":21491.18},\"top_order\":{\"invoice\":\"544479\",\"customer\":\"14646\",\"country\":\"Netherlands\",\"revenue\":11956.1,\"top_item\":\"DOLLY GIRL LUNCH BOX\",\"top_qty\":384},\"cancel\":{\"cancel_value\":15640.85,\"cancel_orders\":47,\"top_cancel_invoice\":\"C544587\",\"top_cancel_value\":5575.28,\"top_cancel_item\":\"AMAZON FEE\",\"top_cancel_customer\":\"14156\"},\"customer_swing\":{\"customer\":\"14646\",\"revenue\":21491.18,\"base\":326.57,\"swing\":21164.61},\"new_customer_revenue\":48281.19,\"guest_revenue\":18023.42},{\"week\":\"2011-02-28\",\"revenue\":132717.55,\"orders\":287,\"customers\":242,\"trading_days\":6,\"countries\":{\"United Kingdom\":96633.27,\"Australia\":16726.84,\"Finland\":4969.22,\"EIRE\":3726.64,\"France\":3488.18,\"Germany\":1487.78,\"Belgium\":1119.07,\"Norway\":984.65,\"Channel Islands\":828.84,\"Czech Republic\":549.26,\"Spain\":471.8,\"Italy\":463.63,\"Switzerland\":441.92,\"Greece\":387.31,\"Portugal\":240.25,\"Austria\":166.04,\"Japan\":32.85},\"top_customer\":{\"customer\":\"12415\",\"country\":\"Australia\",\"revenue\":16726.84},\"top_order\":{\"invoice\":\"545475\",\"customer\":\"12415\",\"country\":\"Australia\",\"revenue\":16726.84,\"top_item\":\"RED RETROSPOT ROUND CAKE TINS\",\"top_qty\":432},\"cancel\":{\"cancel_value\":2281.99,\"cancel_orders\":57,\"top_cancel_invoice\":\"C545329\",\"top_cancel_value\":463.8,\"top_cancel_item\":\"Manual\",\"top_cancel_customer\":\"12352\"},\"customer_swing\":{\"customer\":\"12415\",\"revenue\":16726.84,\"base\":3505.73,\"swing\":13221.11},\"new_customer_revenue\":48567.39,\"guest_revenue\":15116.73},{\"week\":\"2011-03-07\",\"revenue\":135220.53,\"orders\":295,\"customers\":229,\"trading_days\":6,\"countries\":{\"United Kingdom\":115515.92,\"EIRE\":9536.36,\"Germany\":2689.61,\"Channel Islands\":2680.49,\"Portugal\":1570.19,\"France\":1056.14,\"Cyprus\":938.39,\"Netherlands\":444.8,\"Switzerland\":439.28,\"Australia\":210.9,\"Sweden\":122.4,\"Japan\":16.05},\"top_customer\":{\"customer\":\"14156\",\"country\":\"EIRE\",\"revenue\":6162.02},\"top_order\":{\"invoice\":\"545713\",\"customer\":null,\"country\":\"United Kingdom\",\"revenue\":5307.65,\"top_item\":\"CHARLOTTE BAG SUKI DESIGN\",\"top_qty\":228},\"cancel\":{\"cancel_value\":6039.57,\"cancel_orders\":82,\"top_cancel_invoice\":\"C546325\",\"top_cancel_value\":1687.17,\"top_cancel_item\":\"Manual\",\"top_cancel_customer\":\"14911\"},\"customer_swing\":{\"customer\":\"12415\",\"revenue\":0.0,\"base\":7687.44,\"swing\":-7687.44},\"new_customer_revenue\":44427.71,\"guest_revenue\":22882.53},{\"week\":\"2011-03-14\",\"revenue\":161691.62,\"orders\":340,\"customers\":268,\"trading_days\":6,\"countries\":{\"United Kingdom\":134222.15,\"EIRE\":6538.14,\"Germany\":4418.76,\"Sweden\":4400.28,\"Denmark\":3978.99,\"Hong Kong\":2583.76,\"France\":1623.76,\"Spain\":1218.95,\"Italy\":1017.68,\"Belgium\":583.37,\"Finland\":409.2,\"Poland\":317.78,\"Canada\":140.54,\"Norway\":120.33,\"Netherlands\":117.93},\"top_customer\":{\"customer\":\"15769\",\"country\":\"United Kingdom\",\"revenue\":10065.0},\"top_order\":{\"invoice\":\"546789\",\"customer\":\"15769\",\"country\":\"United Kingdom\",\"revenue\":10065.0,\"top_item\":\"JUMBO BAG RED RETROSPOT\",\"top_qty\":1200},\"cancel\":{\"cancel_value\":16429.01,\"cancel_orders\":67,\"top_cancel_invoice\":\"C546987\",\"top_cancel_value\":5693.05,\"top_cancel_item\":\"AMAZON FEE\",\"top_cancel_customer\":\"16029\"},\"customer_swing\":{\"customer\":\"15769\",\"revenue\":10065.0,\"base\":1870.05,\"swing\":8194.95},\"new_customer_revenue\":45945.73,\"guest_revenue\":23412.8},{\"week\":\"2011-03-21\",\"revenue\":149655.47,\"orders\":325,\"customers\":270,\"trading_days\":6,\"countries\":{\"United Kingdom\":131969.69,\"Germany\":3971.32,\"France\":3143.09,\"Spain\":2854.9,\"Belgium\":1799.49,\"Netherlands\":1799.22,\"Austria\":1542.08,\"EIRE\":1165.82,\"Switzerland\":490.78,\"Australia\":286.25,\"Portugal\":274.6,\"Sweden\":197.9,\"Norway\":160.33},\"top_customer\":{\"customer\":\"17450\",\"country\":\"United Kingdom\",\"revenue\":11400.8},\"top_order\":{\"invoice\":\"547708\",\"customer\":\"17450\",\"country\":\"United Kingdom\",\"revenue\":11343.2,\"top_item\":\"CREAM SWEETHEART MINI CHEST\",\"top_qty\":432},\"cancel\":{\"cancel_value\":1745.67,\"cancel_orders\":58,\"top_cancel_invoice\":\"C547725\",\"top_cancel_value\":572.0,\"top_cancel_item\":\"ASSTD FRUIT+FLOWERS FRIDGE MAGNETS\",\"top_cancel_customer\":\"12352\"},\"customer_swing\":{\"customer\":\"17450\",\"revenue\":11400.8,\"base\":524.92,\"swing\":10875.88},\"new_customer_revenue\":33547.07,\"guest_revenue\":19737.04},{\"week\":\"2011-03-28\",\"revenue\":192720.48,\"orders\":359,\"customers\":279,\"trading_days\":6,\"countries\":{\"United Kingdom\":156816.03,\"Netherlands\":20054.54,\"France\":7120.64,\"EIRE\":2637.74,\"Germany\":2173.9,\"Switzerland\":940.17,\"Spain\":817.5,\"Portugal\":816.06,\"Finland\":558.4,\"Australia\":350.0,\"Italy\":325.5,\"Israel\":110.0},\"top_customer\":{\"customer\":\"14646\",\"country\":\"Netherlands\",\"revenue\":20054.54},\"top_order\":{\"invoice\":\"548203\",\"customer\":null,\"country\":\"United Kingdom\",\"revenue\":21627.72,\"top_item\":\"SMALL POPCORN HOLDER\",\"top_qty\":637},\"cancel\":{\"cancel_value\":9218.77,\"cancel_orders\":69,\"top_cancel_invoice\":\"C547899\",\"top_cancel_value\":1542.01,\"top_cancel_item\":\"Manual\",\"top_cancel_customer\":\"14031\"},\"customer_swing\":{\"customer\":\"14646\",\"revenue\":20054.54,\"base\":351.96,\"swing\":19702.58},\"new_customer_revenue\":35539.26,\"guest_revenue\":48743.45},{\"week\":\"2011-04-04\",\"revenue\":134483.88,\"orders\":318,\"customers\":266,\"trading_days\":6,\"countries\":{\"United Kingdom\":106982.62,\"Singapore\":8209.58,\"EIRE\":3987.52,\"Japan\":3599.38,\"Germany\":2762.0,\"Netherlands\":2284.2,\"France\":2222.05,\"Belgium\":731.85,\"Poland\":705.84,\"Iceland\":636.25,\"Greece\":609.74,\"Italy\":482.79,\"Portugal\":481.46,\"Australia\":421.6,\"Finland\":367.0},\"top_customer\":{\"customer\":\"12744\",\"country\":\"Singapore\",\"revenue\":8209.58},\"top_order\":{\"invoice\":\"549027\",\"customer\":\"17857\",\"country\":\"United Kingdom\",\"revenue\":5424.0,\"top_item\":\"ALARM CLOCK BAKELIKE RED \",\"top_qty\":500},\"cancel\":{\"cancel_value\":12885.66,\"cancel_orders\":61,\"top_cancel_invoice\":\"C548830\",\"top_cancel_value\":4037.77,\"top_cancel_item\":\"Manual\",\"top_cancel_customer\":\"12744\"},\"customer_swing\":{\"customer\":\"12744\",\"revenue\":8209.58,\"base\":0.0,\"swing\":8209.58},\"new_customer_revenue\":29812.16,\"guest_revenue\":14521.96},{\"week\":\"2011-04-11\",\"revenue\":149571.68,\"orders\":370,\"customers\":302,\"trading_days\":6,\"countries\":{\"United Kingdom\":135457.78,\"Germany\":4070.63,\"Hong Kong\":1539.64,\"EIRE\":1445.27,\"France\":1299.42,\"Portugal\":1206.29,\"Brazil\":1143.6,\"Switzerland\":888.25,\"Finland\":679.92,\"Belgium\":492.73,\"Sweden\":486.1,\"Unspecified\":299.1,\"Channel Islands\":293.0,\"Spain\":269.95},\"top_customer\":{\"customer\":\"16684\",\"country\":\"United Kingdom\",\"revenue\":4018.36},\"top_order\":{\"invoice\":\"549927\",\"customer\":\"16684\",\"country\":\"United Kingdom\",\"revenue\":3694.36,\"top_item\":\"REGENCY CAKESTAND 3 TIER\",\"top_qty\":600},\"cancel\":{\"cancel_value\":2111.91,\"cancel_orders\":64,\"top_cancel_invoice\":\"C550181\",\"top_cancel_value\":330.34,\"top_cancel_item\":\"PAPER BUNTING COLOURED LACE\",\"top_cancel_customer\":\"13069\"},\"customer_swing\":{\"customer\":\"14646\",\"revenue\":0.0,\"base\":5936.65,\"swing\":-5936.65},\"new_customer_revenue\":44379.44,\"guest_revenue\":14429.48},{\"week\":\"2011-04-18\",\"revenue\":141650.98,\"orders\":268,\"customers\":221,\"trading_days\":4,\"countries\":{\"United Kingdom\":129630.2,\"Germany\":3637.55,\"Japan\":2949.12,\"France\":1247.75,\"Switzerland\":1188.69,\"Spain\":1079.4,\"Finland\":642.0,\"USA\":383.95,\"EIRE\":367.62,\"Belgium\":269.66,\"Italy\":255.04},\"top_customer\":{\"customer\":\"15749\",\"country\":\"United Kingdom\",\"revenue\":21535.9},\"top_order\":{\"invoice\":\"550461\",\"customer\":\"15749\",\"country\":\"United Kingdom\",\"revenue\":21535.9,\"top_item\":\"FAIRY CAKE FLANNEL ASSORTED COLOUR\",\"top_qty\":3114},\"cancel\":{\"cancel_value\":26189.73,\"cancel_orders\":65,\"top_cancel_invoice\":\"C550456\",\"top_cancel_value\":22998.4,\"top_cancel_item\":\"FAIRY CAKE FLANNEL ASSORTED COLOUR\",\"top_cancel_customer\":\"15749\"},\"customer_swing\":{\"customer\":\"15749\",\"revenue\":21535.9,\"base\":0.0,\"swing\":21535.9},\"new_customer_revenue\":22853.4,\"guest_revenue\":25560.96},{\"week\":\"2011-04-25\",\"revenue\":86465.08,\"orders\":213,\"customers\":171,\"trading_days\":4,\"countries\":{\"United Kingdom\":80322.45,\"Germany\":2591.01,\"Netherlands\":692.36,\"Austria\":680.78,\"Belgium\":495.24,\"Spain\":436.3,\"France\":369.64,\"EIRE\":362.9,\"Sweden\":323.0,\"European Community\":191.4},\"top_customer\":{\"customer\":\"14298\",\"country\":\"United Kingdom\",\"revenue\":6753.72},\"top_order\":{\"invoice\":\"551351\",\"customer\":\"14298\",\"country\":\"United Kingdom\",\"revenue\":4390.56,\"top_item\":\"HAND OVER THE CHOCOLATE   SIGN \",\"top_qty\":240},\"cancel\":{\"cancel_value\":2082.42,\"cancel_orders\":39,\"top_cancel_invoice\":\"C551348\",\"top_cancel_value\":425.0,\"top_cancel_item\":\"COTTON APRON PANTRY DESIGN\",\"top_cancel_customer\":\"12415\"},\"customer_swing\":{\"customer\":\"14298\",\"revenue\":6753.72,\"base\":1105.28,\"swing\":5648.44},\"new_customer_revenue\":12050.13,\"guest_revenue\":12990.52},{\"week\":\"2011-05-02\",\"revenue\":146941.6,\"orders\":365,\"customers\":291,\"trading_days\":5,\"countries\":{\"United Kingdom\":130340.89,\"EIRE\":6262.78,\"France\":3151.77,\"Switzerland\":2388.31,\"Spain\":1902.71,\"Germany\":1509.2,\"Canada\":534.24,\"Belgium\":531.05,\"Austria\":165.85,\"Poland\":154.8},\"top_customer\":{\"customer\":\"16029\",\"country\":\"United Kingdom\",\"revenue\":8142.75},\"top_order\":{\"invoice\":\"551697\",\"customer\":\"16029\",\"country\":\"United Kingdom\",\"revenue\":8142.75,\"top_item\":\"POSTAGE\",\"top_qty\":1},\"cancel\":{\"cancel_value\":16587.29,\"cancel_orders\":59,\"top_cancel_invoice\":\"C551685\",\"top_cancel_value\":8142.75,\"top_cancel_item\":\"POSTAGE\",\"top_cancel_customer\":\"16029\"},\"customer_swing\":{\"customer\":\"16029\",\"revenue\":8142.75,\"base\":335.1,\"swing\":7807.65},\"new_customer_revenue\":22192.16,\"guest_revenue\":15612.42},{\"week\":\"2011-05-09\",\"revenue\":211984.26,\"orders\":437,\"customers\":311,\"trading_days\":6,\"countries\":{\"United Kingdom\":162544.89,\"Netherlands\":17302.86,\"Germany\":14885.61,\"France\":5511.17,\"Sweden\":2566.38,\"Hong Kong\":1966.16,\"EIRE\":1414.23,\"Japan\":1351.45,\"Portugal\":1160.55,\"Unspecified\":852.68,\"Belgium\":662.72,\"Denmark\":515.7,\"Australia\":475.16,\"Bahrain\":459.4,\"Switzerland\":315.3},\"top_customer\":{\"customer\":\"14646\",\"country\":\"Netherlands\",\"revenue\":17302.86},\"top_order\":{\"invoice\":\"552883\",\"customer\":\"14646\",\"country\":\"Netherlands\",\"revenue\":14415.74,\"top_item\":\"ROUND SNACK BOXES SET OF4 WOODLAND \",\"top_qty\":1200},\"cancel\":{\"cancel_value\":6539.03,\"cancel_orders\":61,\"top_cancel_invoice\":\"C552876\",\"top_cancel_value\":929.9,\"top_cancel_item\":\"Manual\",\"top_cancel_customer\":\"13235\"},\"customer_swing\":{\"customer\":\"14646\",\"revenue\":17302.86,\"base\":173.09,\"swing\":17129.77},\"new_customer_revenue\":43137.55,\"guest_revenue\":33134.01},{\"week\":\"2011-05-16\",\"revenue\":215835.32,\"orders\":454,\"customers\":349,\"trading_days\":6,\"countries\":{\"United Kingdom\":181466.07,\"Australia\":12691.16,\"EIRE\":8829.96,\"France\":5363.39,\"Germany\":4545.21,\"Channel Islands\":1207.24,\"Netherlands\":1027.12,\"Belgium\":297.38,\"Unspecified\":203.19,\"Sweden\":115.6,\"Bahrain\":89.0},\"top_customer\":{\"customer\":\"18102\",\"country\":\"United Kingdom\",\"revenue\":18165.74},\"top_order\":{\"invoice\":\"553546\",\"customer\":\"12415\",\"country\":\"Australia\",\"revenue\":11924.8,\"top_item\":\"ABC TREASURE BOOK BOX \",\"top_qty\":600},\"cancel\":{\"cancel_value\":17803.79,\"cancel_orders\":86,\"top_cancel_invoice\":\"C553355\",\"top_cancel_value\":7006.83,\"top_cancel_item\":\"AMAZON FEE\",\"top_cancel_customer\":\"13762\"},\"customer_swing\":{\"customer\":\"18102\",\"revenue\":18165.74,\"base\":299.24,\"swing\":17866.5},\"new_customer_revenue\":28358.8,\"guest_revenue\":19565.4},{\"week\":\"2011-05-23\",\"revenue\":166087.12,\"orders\":353,\"customers\":261,\"trading_days\":6,\"countries\":{\"United Kingdom\":140186.28,\"Netherlands\":10372.88,\"Germany\":3641.89,\"France\":3129.71,\"Portugal\":3041.68,\"EIRE\":1501.79,\"Poland\":1367.57,\"Belgium\":1241.25,\"Austria\":1083.58,\"Australia\":472.09,\"Spain\":48.4},\"top_customer\":{\"customer\":\"17450\",\"country\":\"United Kingdom\",\"revenue\":17812.56},\"top_order\":{\"invoice\":\"554366\",\"customer\":\"17450\",\"country\":\"United Kingdom\",\"revenue\":9468.48,\"top_item\":\"DOG BOWL CHASING BALL DESIGN\",\"top_qty\":888},\"cancel\":{\"cancel_value\":5517.3,\"cancel_orders\":97,\"top_cancel_invoice\":\"C554154\",\"top_cancel_value\":1241.98,\"top_cancel_item\":\"Manual\",\"top_cancel_customer\":\"12757\"},\"customer_swing\":{\"customer\":\"17450\",\"revenue\":17812.56,\"base\":119.1,\"swing\":17693.46},\"new_customer_revenue\":19265.65,\"guest_revenue\":19110.22},{\"week\":\"2011-05-30\",\"revenue\":118688.68,\"orders\":259,\"customers\":212,\"trading_days\":5,\"countries\":{\"United Kingdom\":98562.92,\"Netherlands\":6325.62,\"France\":3901.35,\"Germany\":3810.09,\"Spain\":1570.89,\"Belgium\":1381.04,\"Cyprus\":1109.32,\"Switzerland\":906.4,\"Italy\":587.45,\"European Community\":387.05,\"Sweden\":121.55,\"Poland\":25.0},\"top_customer\":{\"customer\":\"14088\",\"country\":\"United Kingdom\",\"revenue\":7809.93},\"top_order\":{\"invoice\":\"555400\",\"customer\":\"14088\",\"country\":\"United Kingdom\",\"revenue\":5913.9,\"top_item\":\"REGENCY CAKESTAND 3 TIER\",\"top_qty\":72},\"cancel\":{\"cancel_value\":1756.16,\"cancel_orders\":63,\"top_cancel_invoice\":\"C555014\",\"top_cancel_value\":477.55,\"top_cancel_item\":\"PICNIC BASKET WICKER LARGE\",\"top_cancel_customer\":\"13113\"},\"customer_swing\":{\"customer\":\"14088\",\"revenue\":7809.93,\"base\":0.0,\"swing\":7809.93},\"new_customer_revenue\":14847.87,\"guest_revenue\":16316.78},{\"week\":\"2011-06-06\",\"revenue\":220151.72,\"orders\":408,\"customers\":334,\"trading_days\":6,\"countries\":{\"United Kingdom\":195326.69,\"Switzerland\":6819.76,\"EIRE\":5548.02,\"France\":3840.3,\"Germany\":2198.54,\"Denmark\":1621.25,\"Spain\":1270.65,\"Belgium\":837.08,\"Malta\":833.16,\"Netherlands\":511.58,\"Portugal\":395.15,\"Iceland\":382.52,\"Sweden\":319.95,\"Italy\":202.07,\"European Community\":45.0},\"top_customer\":{\"customer\":\"15098\",\"country\":\"United Kingdom\",\"revenue\":39916.5},\"top_order\":{\"invoice\":\"556444\",\"customer\":\"15098\",\"country\":\"United Kingdom\",\"revenue\":38970.0,\"top_item\":\"PICNIC BASKET WICKER 60 PIECES\",\"top_qty\":60},\"cancel\":{\"cancel_value\":42234.85,\"cancel_orders\":64,\"top_cancel_invoice\":\"C556445\",\"top_cancel_value\":38970.0,\"top_cancel_item\":\"Manual\",\"top_cancel_customer\":\"15098\"},\"customer_swing\":{\"customer\":\"15098\",\"revenue\":39916.5,\"base\":0.0,\"swing\":39916.5},\"new_customer_revenue\":69006.81,\"guest_revenue\":26132.64},{\"week\":\"2011-06-13\",\"revenue\":190132.24,\"orders\":370,\"customers\":286,\"trading_days\":6,\"countries\":{\"United Kingdom\":138720.18,\"Australia\":23426.81,\"EIRE\":7247.19,\"France\":6251.04,\"Netherlands\":5683.06,\"Germany\":3240.99,\"Channel Islands\":2060.03,\"Spain\":1702.96,\"Belgium\":992.02,\"Portugal\":489.31,\"Poland\":318.65},\"top_customer\":{\"customer\":\"12415\",\"country\":\"Australia\",\"revenue\":23426.81},\"top_order\":{\"invoice\":\"556917\",\"customer\":\"12415\",\"country\":\"Australia\",\"revenue\":22775.93,\"top_item\":\"SET OF TEA COFFEE SUGAR TINS PANTRY\",\"top_qty\":576},\"cancel\":{\"cancel_value\":6115.74,\"cancel_orders\":75,\"top_cancel_invoice\":\"C556925\",\"top_cancel_value\":1155.0,\"top_cancel_item\":\"COLOUR GLASS. STAR T-LIGHT HOLDER\",\"top_cancel_customer\":\"16013\"},\"customer_swing\":{\"customer\":\"12415\",\"revenue\":23426.81,\"base\":3172.79,\"swing\":20254.02},\"new_customer_revenue\":17306.53,\"guest_revenue\":18191.94},{\"week\":\"2011-06-20\",\"revenue\":135972.61,\"orders\":338,\"customers\":263,\"trading_days\":6,\"countries\":{\"United Kingdom\":109088.7,\"EIRE\":6756.73,\"Norway\":5886.86,\"Germany\":2900.32,\"France\":2479.04,\"Denmark\":1639.9,\"Japan\":1607.04,\"Canada\":1171.46,\"Switzerland\":1084.39,\"Belgium\":900.78,\"Netherlands\":792.39,\"Hong Kong\":633.96,\"Sweden\":390.5,\"Finland\":329.56,\"Unspecified\":185.78,\"Spain\":95.2,\"Malta\":30.0},\"top_customer\":{\"customer\":\"12432\",\"country\":\"Norway\",\"revenue\":4016.66},\"top_order\":{\"invoice\":\"557377\",\"customer\":null,\"country\":\"EIRE\",\"revenue\":3133.12,\"top_item\":\"Manual\",\"top_qty\":1},\"cancel\":{\"cancel_value\":18885.9,\"cancel_orders\":85,\"top_cancel_invoice\":\"C558036\",\"top_cancel_value\":5791.18,\"top_cancel_item\":\"AMAZON FEE\",\"top_cancel_customer\":\"12901\"},\"customer_swing\":{\"customer\":\"18102\",\"revenue\":0.0,\"base\":10489.86,\"swing\":-10489.86},\"new_customer_revenue\":25822.08,\"guest_revenue\":23153.79},{\"week\":\"2011-06-27\",\"revenue\":139216.16,\"orders\":286,\"customers\":205,\"trading_days\":6,\"countries\":{\"United Kingdom\":113738.29,\"Netherlands\":14028.46,\"EIRE\":7105.85,\"Australia\":1760.96,\"Germany\":1270.52,\"France\":787.38,\"Switzerland\":360.8,\"Belgium\":163.9},\"top_customer\":{\"customer\":\"17949\",\"country\":\"United Kingdom\",\"revenue\":19689.98},\"top_order\":{\"invoice\":\"558526\",\"customer\":\"17949\",\"country\":\"United Kingdom\",\"revenue\":13355.4,\"top_item\":\"REGENCY TEAPOT ROSES \",\"top_qty\":768},\"cancel\":{\"cancel_value\":2928.72,\"cancel_orders\":63,\"top_cancel_invoice\":\"C558553\",\"top_cancel_value\":835.2,\"top_cancel_item\":\"REGENCY TEA PLATE ROSES \",\"top_cancel_customer\":\"17949\"},\"customer_swing\":{\"customer\":\"17949\",\"revenue\":19689.98,\"base\":597.3,\"swing\":19092.68},\"new_customer_revenue\":12099.12,\"guest_revenue\":22736.24},{\"week\":\"2011-07-04\",\"revenue\":177320.48,\"orders\":360,\"customers\":269,\"trading_days\":6,\"countries\":{\"United Kingdom\":158338.47,\"Spain\":4840.21,\"Germany\":3644.65,\"France\":3386.58,\"Sweden\":2825.1,\"EIRE\":1376.4,\"Belgium\":1022.82,\"Finland\":632.44,\"Unspecified\":626.93,\"Switzerland\":626.88},\"top_customer\":{\"customer\":\"18102\",\"country\":\"United Kingdom\",\"revenue\":13282.0},\"top_order\":{\"invoice\":\"558775\",\"customer\":\"18102\",\"country\":\"United Kingdom\",\"revenue\":7786.0,\"top_item\":\"DOORMAT BLACK FLOCK \",\"top_qty\":300},\"cancel\":{\"cancel_value\":2661.31,\"cancel_orders\":58,\"top_cancel_invoice\":\"C559345\",\"top_cancel_value\":432.48,\"top_cancel_item\":\"BASKET OF TOADSTOOLS\",\"top_cancel_customer\":\"13984\"},\"customer_swing\":{\"customer\":\"15098\",\"revenue\":0.0,\"base\":9979.13,\"swing\":-9979.13},\"new_customer_revenue\":15418.98,\"guest_revenue\":45936.74},{\"week\":\"2011-07-11\",\"revenue\":137142.63,\"orders\":328,\"customers\":262,\"trading_days\":6,\"countries\":{\"United Kingdom\":115853.5,\"Germany\":4086.29,\"Australia\":3698.45,\"France\":2900.49,\"EIRE\":1802.07,\"Canada\":1768.58,\"Finland\":1710.39,\"Portugal\":1452.2,\"Israel\":1430.75,\"Poland\":687.3,\"Austria\":484.86,\"Greece\":421.24,\"Spain\":312.9,\"Unspecified\":252.05,\"Switzerland\":235.96,\"Belgium\":45.6},\"top_customer\":{\"customer\":\"17450\",\"country\":\"United Kingdom\",\"revenue\":5031.42},\"top_order\":{\"invoice\":\"559816\",\"customer\":null,\"country\":\"United Kingdom\",\"revenue\":3405.4,\"top_item\":\"DOTCOM POSTAGE\",\"top_qty\":24},\"cancel\":{\"cancel_value\":12979.46,\"cancel_orders\":55,\"top_cancel_invoice\":\"C559917\",\"top_cancel_value\":6497.47,\"top_cancel_item\":\"AMAZON FEE\",\"top_cancel_customer\":\"14426\"},\"customer_swing\":{\"customer\":\"18102\",\"revenue\":0.0,\"base\":6938.48,\"swing\":-6938.48},\"new_customer_revenue\":18429.39,\"guest_revenue\":18844.75},{\"week\":\"2011-07-18\",\"revenue\":202365.54,\"orders\":367,\"customers\":283,\"trading_days\":6,\"countries\":{\"United Kingdom\":168650.44,\"EIRE\":16000.46,\"Germany\":6681.62,\"Singapore\":3949.32,\"France\":2378.61,\"Australia\":1147.13,\"Norway\":890.07,\"Portugal\":835.65,\"European Community\":676.8,\"Finland\":653.9,\"Spain\":301.52,\"Japan\":174.0,\"Netherlands\":26.02},\"top_customer\":{\"customer\":\"14156\",\"country\":\"EIRE\",\"revenue\":11666.66},\"top_order\":{\"invoice\":\"560445\",\"customer\":\"14156\",\"country\":\"EIRE\",\"revenue\":11134.34,\"top_item\":\"SPOTTY BUNTING\",\"top_qty\":216},\"cancel\":{\"cancel_value\":19851.58,\"cancel_orders\":88,\"top_cancel_invoice\":\"C560372\",\"top_cancel_value\":4287.63,\"top_cancel_item\":\"Manual\",\"top_cancel_customer\":\"17448\"},\"customer_swing\":{\"customer\":\"14156\",\"revenue\":11666.66,\"base\":1412.54,\"swing\":10254.12},\"new_customer_revenue\":16504.95,\"guest_revenue\":34845.73},{\"week\":\"2011-07-25\",\"revenue\":182685.09,\"orders\":346,\"customers\":278,\"trading_days\":6,\"countries\":{\"United Kingdom\":142123.22,\"EIRE\":21816.74,\"Sweden\":3976.99,\"Japan\":3680.4,\"Switzerland\":2774.97,\"Spain\":2170.29,\"Germany\":1957.02,\"Belgium\":1407.15,\"France\":882.65,\"Austria\":707.09,\"Unspecified\":546.43,\"Denmark\":376.24,\"Italy\":147.1,\"Australia\":118.8},\"top_customer\":{\"customer\":\"14156\",\"country\":\"EIRE\",\"revenue\":13464.26},\"top_order\":{\"invoice\":\"561901\",\"customer\":\"14156\",\"country\":\"EIRE\",\"revenue\":13464.26,\"top_item\":\"RED RETROSPOT CAKE STAND\",\"top_qty\":432},\"cancel\":{\"cancel_value\":1870.24,\"cancel_orders\":56,\"top_cancel_invoice\":\"C561810\",\"top_cancel_value\":594.0,\"top_cancel_item\":\"EDWARDIAN PARASOL BLACK\",\"top_cancel_customer\":\"14145\"},\"customer_swing\":{\"customer\":\"14156\",\"revenue\":13464.26,\"base\":3955.87,\"swing\":9508.39},\"new_customer_revenue\":17390.4,\"guest_revenue\":18017.19},{\"week\":\"2011-08-01\",\"revenue\":170702.36,\"orders\":315,\"customers\":275,\"trading_days\":6,\"countries\":{\"United Kingdom\":147672.54,\"EIRE\":5917.83,\"Germany\":4920.42,\"Switzerland\":4008.62,\"France\":2629.35,\"Belgium\":1133.51,\"Italy\":959.5,\"Spain\":867.43,\"Channel Islands\":759.56,\"Sweden\":612.0,\"Iceland\":584.91,\"Finland\":360.81,\"Poland\":275.88},\"top_customer\":{\"customer\":\"12931\",\"country\":\"United Kingdom\",\"revenue\":19045.48},\"top_order\":{\"invoice\":\"562439\",\"customer\":\"12931\",\"country\":\"United Kingdom\",\"revenue\":18841.48,\"top_item\":\"ASSORTED COLOUR BIRD ORNAMENT\",\"top_qty\":2880},\"cancel\":{\"cancel_value\":17526.16,\"cancel_orders\":52,\"top_cancel_invoice\":\"C562086\",\"top_cancel_value\":6721.37,\"top_cancel_item\":\"AMAZON FEE\",\"top_cancel_customer\":\"14911\"},\"customer_swing\":{\"customer\":\"12931\",\"revenue\":19045.48,\"base\":0.0,\"swing\":19045.48},\"new_customer_revenue\":27842.58,\"guest_revenue\":14517.17},{\"week\":\"2011-08-08\",\"revenue\":190233.14,\"orders\":276,\"customers\":226,\"trading_days\":6,\"countries\":{\"United Kingdom\":144232.77,\"Netherlands\":32474.97,\"EIRE\":5921.04,\"Norway\":2025.81,\"Austria\":981.38,\"Italy\":721.95,\"France\":707.88,\"Belgium\":678.87,\"Australia\":608.76,\"Finland\":605.14,\"Germany\":519.63,\"Switzerland\":292.69,\"Sweden\":249.1,\"Denmark\":213.15},\"top_customer\":{\"customer\":\"14646\",\"country\":\"Netherlands\",\"revenue\":32474.97},\"top_order\":{\"invoice\":\"563076\",\"customer\":\"14646\",\"country\":\"Netherlands\",\"revenue\":19150.66,\"top_item\":\"3 HEARTS HANGING DECORATION RUSTIC\",\"top_qty\":384},\"cancel\":{\"cancel_value\":6692.0,\"cancel_orders\":72,\"top_cancel_invoice\":\"C562647\",\"top_cancel_value\":3155.95,\"top_cancel_item\":\"Manual\",\"top_cancel_customer\":\"15502\"},\"customer_swing\":{\"customer\":\"14646\",\"revenue\":32474.97,\"base\":6.5,\"swing\":32468.46},\"new_customer_revenue\":11445.56,\"guest_revenue\":46580.93},{\"week\":\"2011-08-15\",\"revenue\":176016.97,\"orders\":319,\"customers\":277,\"trading_days\":6,\"countries\":{\"United Kingdom\":132737.88,\"Australia\":21880.44,\"Israel\":4873.81,\"EIRE\":4245.7,\"France\":3647.0,\"Germany\":2448.94,\"Channel Islands\":1432.0,\"Portugal\":1221.4,\"Malta\":905.5,\"Belgium\":789.87,\"Switzerland\":668.58,\"Austria\":534.7,\"Spain\":445.25,\"Sweden\":185.9},\"top_customer\":{\"customer\":\"12415\",\"country\":\"Australia\",\"revenue\":21880.44},\"top_order\":{\"invoice\":\"563614\",\"customer\":\"12415\",\"country\":\"Australia\",\"revenue\":21880.44,\"top_item\":\"FELTCRAFT CHRISTMAS FAIRY\",\"top_qty\":576},\"cancel\":{\"cancel_value\":5292.08,\"cancel_orders\":50,\"top_cancel_invoice\":\"C563577\",\"top_cancel_value\":2231.3,\"top_cancel_item\":\"HOME SWEET HOME MUG\",\"top_cancel_customer\":\"17949\"},\"customer_swing\":{\"customer\":\"12415\",\"revenue\":21880.44,\"base\":39.66,\"swing\":21840.78},\"new_customer_revenue\":23596.08,\"guest_revenue\":7936.28},{\"week\":\"2011-08-22\",\"revenue\":164939.43,\"orders\":363,\"customers\":301,\"trading_days\":6,\"countries\":{\"United Kingdom\":134751.94,\"Netherlands\":7852.84,\"Germany\":5491.25,\"France\":4676.43,\"Hong Kong\":2813.95,\"Channel Islands\":2705.22,\"EIRE\":2269.18,\"Spain\":1755.83,\"Belgium\":752.79,\"Unspecified\":531.03,\"Finland\":410.55,\"Sweden\":353.86,\"Italy\":309.5,\"Malta\":213.5,\"Canada\":51.56},\"top_customer\":{\"customer\":\"15769\",\"country\":\"United Kingdom\",\"revenue\":7952.0},\"top_order\":{\"invoice\":\"564650\",\"customer\":\"14646\",\"country\":\"Netherlands\",\"revenue\":6429.64,\"top_item\":\"SPACEBOY LUNCH BOX \",\"top_qty\":448},\"cancel\":{\"cancel_value\":15335.93,\"cancel_orders\":59,\"top_cancel_invoice\":\"C564341\",\"top_cancel_value\":6662.51,\"top_cancel_item\":\"AMAZON FEE\",\"top_cancel_customer\":\"17949\"},\"customer_swing\":{\"customer\":\"15769\",\"revenue\":7952.0,\"base\":0.0,\"swing\":7952.0},\"new_customer_revenue\":12280.08,\"guest_revenue\":16888.17},{\"week\":\"2011-08-29\",\"revenue\":154058.24,\"orders\":288,\"customers\":227,\"trading_days\":5,\"countries\":{\"United Kingdom\":129302.26,\"Germany\":8696.92,\"EIRE\":5258.73,\"France\":3984.88,\"Australia\":2941.72,\"United Arab Emirates\":975.54,\"Belgium\":841.26,\"Norway\":509.01,\"Portugal\":317.0,\"Sweden\":309.45,\"Unspecified\":286.85,\"Spain\":278.4,\"Finland\":230.3,\"Poland\":125.92},\"top_customer\":{\"customer\":\"14298\",\"country\":\"United Kingdom\",\"revenue\":5590.67},\"top_order\":{\"invoice\":\"565150\",\"customer\":\"14298\",\"country\":\"United Kingdom\",\"revenue\":5590.67,\"top_item\":\"REGENCY CAKESTAND 3 TIER\",\"top_qty\":144},\"cancel\":{\"cancel_value\":10239.18,\"cancel_orders\":66,\"top_cancel_invoice\":\"C565044\",\"top_cancel_value\":3969.93,\"top_cancel_item\":\"IVORY DINER WALL CLOCK\",\"top_cancel_customer\":\"12931\"},\"customer_swing\":{\"customer\":\"14646\",\"revenue\":0.0,\"base\":10081.95,\"swing\":-10081.95},\"new_customer_revenue\":10043.02,\"guest_revenue\":40011.46},{\"week\":\"2011-09-05\",\"revenue\":192703.67,\"orders\":397,\"customers\":317,\"trading_days\":6,\"countries\":{\"United Kingdom\":154349.06,\"EIRE\":18229.4,\"France\":7533.43,\"Germany\":3909.71,\"Norway\":2608.11,\"Netherlands\":2133.24,\"Spain\":1552.34,\"Belgium\":1087.7,\"Poland\":529.25,\"Israel\":423.73,\"Switzerland\":200.0,\"Australia\":147.7},\"top_customer\":{\"customer\":\"14156\",\"country\":\"EIRE\",\"revenue\":13227.4},\"top_order\":{\"invoice\":\"565475\",\"customer\":\"14156\",\"country\":\"EIRE\",\"revenue\":7480.06,\"top_item\":\"DOORMAT SPOTTY HOME SWEET HOME\",\"top_qty\":240},\"cancel\":{\"cancel_value\":2190.2,\"cancel_orders\":52,\"top_cancel_invoice\":\"C566071\",\"top_cancel_value\":338.95,\"top_cancel_item\":\"REGENCY SUGAR BOWL GREEN\",\"top_cancel_customer\":\"17997\"},\"customer_swing\":{\"customer\":\"14156\",\"revenue\":13227.4,\"base\":982.05,\"swing\":12245.35},\"new_customer_revenue\":20332.34,\"guest_revenue\":25699.61},{\"week\":\"2011-09-12\",\"revenue\":230137.26,\"orders\":363,\"customers\":303,\"trading_days\":6,\"countries\":{\"United Kingdom\":208903.78,\"Netherlands\":8281.12,\"Sweden\":4114.08,\"France\":3137.8,\"Germany\":1808.45,\"EIRE\":1474.64,\"Switzerland\":903.28,\"Norway\":562.54,\"Australia\":519.89,\"Finland\":319.6,\"Japan\":112.08},\"top_customer\":{\"customer\":\"18102\",\"country\":\"United Kingdom\",\"revenue\":31661.54},\"top_order\":{\"invoice\":\"566934\",\"customer\":\"18102\",\"country\":\"United Kingdom\",\"revenue\":13249.94,\"top_item\":\"DOORMAT HEARTS\",\"top_qty\":500},\"cancel\":{\"cancel_value\":18414.64,\"cancel_orders\":87,\"top_cancel_invoice\":\"C566899\",\"top_cancel_value\":7427.97,\"top_cancel_item\":\"AMAZON FEE\",\"top_cancel_customer\":\"12748\"},\"customer_swing\":{\"customer\":\"18102\",\"revenue\":31661.54,\"base\":1228.38,\"swing\":30433.16},\"new_customer_revenue\":39522.67,\"guest_revenue\":20969.28},{\"week\":\"2011-09-19\",\"revenue\":338771.79,\"orders\":467,\"customers\":385,\"trading_days\":6,\"countries\":{\"United Kingdom\":276111.68,\"Netherlands\":16522.9,\"EIRE\":7585.41,\"France\":6742.7,\"Germany\":6637.74,\"Switzerland\":4865.59,\"Norway\":4733.03,\"Denmark\":3850.9,\"Spain\":3346.4,\"Hong Kong\":2653.95,\"Belgium\":1648.05,\"Portugal\":1116.22,\"Channel Islands\":1062.1,\"Australia\":825.92,\"Finland\":555.55,\"Italy\":279.8,\"Cyprus\":196.35,\"United Arab Emirates\":37.5},\"top_customer\":{\"customer\":\"17450\",\"country\":\"United Kingdom\",\"revenue\":71601.44},\"top_order\":{\"invoice\":\"567423\",\"customer\":\"17450\",\"country\":\"United Kingdom\",\"revenue\":31698.16,\"top_item\":\"SET OF TEA COFFEE SUGAR TINS PANTRY\",\"top_qty\":1944},\"cancel\":{\"cancel_value\":12615.07,\"cancel_orders\":95,\"top_cancel_invoice\":\"C567527\",\"top_cancel_value\":3825.36,\"top_cancel_item\":\"PANTRY CHOPPING BOARD\",\"top_cancel_customer\":\"17450\"},\"customer_swing\":{\"customer\":\"17450\",\"revenue\":71601.44,\"base\":181.44,\"swing\":71420.0},\"new_customer_revenue\":52689.62,\"guest_revenue\":29202.58},{\"week\":\"2011-09-26\",\"revenue\":211800.22,\"orders\":445,\"customers\":375,\"trading_days\":6,\"countries\":{\"United Kingdom\":188696.57,\"EIRE\":10538.37,\"France\":4179.53,\"Germany\":2878.93,\"Switzerland\":2315.99,\"Belgium\":829.99,\"Denmark\":719.26,\"Australia\":671.5,\"Spain\":290.5,\"Norway\":266.25,\"Channel Islands\":261.65,\"Sweden\":151.68},\"top_customer\":{\"customer\":\"14156\",\"country\":\"EIRE\",\"revenue\":5867.08},\"top_order\":{\"invoice\":\"569010\",\"customer\":\"14156\",\"country\":\"EIRE\",\"revenue\":5867.08,\"top_item\":\"SPOTTY BUNTING\",\"top_qty\":216},\"cancel\":{\"cancel_value\":4941.99,\"cancel_orders\":79,\"top_cancel_invoice\":\"C568879\",\"top_cancel_value\":1146.07,\"top_cancel_item\":\"CHILDRENS CUTLERY SPACEBOY \",\"top_cancel_customer\":\"14680\"},\"customer_swing\":{\"customer\":\"17450\",\"revenue\":3120.0,\"base\":18073.16,\"swing\":-14953.16},\"new_customer_revenue\":29822.18,\"guest_revenue\":17792.37},{\"week\":\"2011-10-03\",\"revenue\":319987.39,\"orders\":494,\"customers\":390,\"trading_days\":6,\"countries\":{\"United Kingdom\":276584.07,\"Australia\":17150.53,\"Germany\":11000.3,\"France\":3607.26,\"Switzerland\":2539.56,\"Channel Islands\":1761.0,\"Portugal\":1730.77,\"EIRE\":1325.44,\"Netherlands\":1105.33,\"Denmark\":891.4,\"Cyprus\":796.74,\"Spain\":422.8,\"Belgium\":346.68,\"Finland\":310.0,\"Czech Republic\":277.48,\"Israel\":138.03},\"top_customer\":{\"customer\":\"18102\",\"country\":\"United Kingdom\",\"revenue\":22987.45},\"top_order\":{\"invoice\":\"569650\",\"customer\":\"12415\",\"country\":\"Australia\",\"revenue\":15643.77,\"top_item\":\"DOG LICENCE WALL ART\",\"top_qty\":250},\"cancel\":{\"cancel_value\":17520.8,\"cancel_orders\":105,\"top_cancel_invoice\":\"C570025\",\"top_cancel_value\":5942.57,\"top_cancel_item\":\"AMAZON FEE\",\"top_cancel_customer\":\"15769\"},\"customer_swing\":{\"customer\":\"17450\",\"revenue\":0.0,\"base\":18853.16,\"swing\":-18853.16},\"new_customer_revenue\":44154.39,\"guest_revenue\":22870.53},{\"week\":\"2011-10-10\",\"revenue\":228776.18,\"orders\":456,\"customers\":363,\"trading_days\":6,\"countries\":{\"United Kingdom\":185791.44,\"EIRE\":7396.47,\"Germany\":7149.37,\"France\":6911.9,\"Spain\":3528.34,\"Cyprus\":2876.85,\"Portugal\":2853.49,\"Belgium\":2630.93,\"Switzerland\":2204.33,\"Finland\":1595.43,\"USA\":1579.51,\"RSA\":1002.31,\"Singapore\":999.26,\"Norway\":889.51,\"Channel Islands\":862.32,\"Italy\":318.06,\"Denmark\":171.66,\"Sweden\":15.0},\"top_customer\":{\"customer\":\"16029\",\"country\":\"United Kingdom\",\"revenue\":10244.56},\"top_order\":{\"invoice\":\"571281\",\"customer\":\"14088\",\"country\":\"United Kingdom\",\"revenue\":8132.31,\"top_item\":\"WOODEN ADVENT CALENDAR RED\",\"top_qty\":60},\"cancel\":{\"cancel_value\":23041.54,\"cancel_orders\":81,\"top_cancel_invoice\":\"C570556\",\"top_cancel_value\":11816.64,\"top_cancel_item\":\"FELTCRAFT DOLL MOLLY\",\"top_cancel_customer\":\"16029\"},\"customer_swing\":{\"customer\":\"17450\",\"revenue\":0.0,\"base\":18680.36,\"swing\":-18680.36},\"new_customer_revenue\":43524.02,\"guest_revenue\":24352.9},{\"week\":\"2011-10-17\",\"revenue\":276656.42,\"orders\":453,\"customers\":366,\"trading_days\":6,\"countries\":{\"United Kingdom\":199877.43,\"Netherlands\":29608.1,\"EIRE\":13851.42,\"Germany\":9911.85,\"Singapore\":6068.06,\"Sweden\":5296.96,\"France\":3849.86,\"Spain\":1658.6,\"Portugal\":1315.2,\"Italy\":1193.32,\"Austria\":1043.78,\"Cyprus\":739.28,\"USA\":731.69,\"Belgium\":659.75,\"Denmark\":427.7,\"Hong Kong\":423.42},\"top_customer\":{\"customer\":\"18102\",\"country\":\"United Kingdom\",\"revenue\":29693.82},\"top_order\":{\"invoice\":\"572209\",\"customer\":\"18102\",\"country\":\"United Kingdom\",\"revenue\":22206.0,\"top_item\":\"LANDMARK FRAME COVENT GARDEN \",\"top_qty\":300},\"cancel\":{\"cancel_value\":12894.2,\"cancel_orders\":72,\"top_cancel_invoice\":\"C571750\",\"top_cancel_value\":6068.06,\"top_cancel_item\":\"Manual\",\"top_cancel_customer\":\"12744\"},\"customer_swing\":{\"customer\":\"14646\",\"revenue\":29159.18,\"base\":4341.11,\"swing\":24818.07},\"new_customer_revenue\":33612.83,\"guest_revenue\":21194.78},{\"week\":\"2011-10-24\",\"revenue\":260555.63,\"orders\":530,\"customers\":423,\"trading_days\":6,\"countries\":{\"United Kingdom\":211876.04,\"France\":18631.11,\"Netherlands\":9995.22,\"Switzerland\":3321.29,\"Spain\":3027.2,\"Norway\":2797.72,\"Germany\":2791.37,\"Japan\":1948.04,\"Italy\":1660.49,\"Belgium\":1585.17,\"EIRE\":1147.68,\"Finland\":701.79,\"Sweden\":454.2,\"Hong Kong\":311.1,\"Portugal\":307.21},\"top_customer\":{\"customer\":\"14607\",\"country\":\"United Kingdom\",\"revenue\":11955.2},\"top_order\":{\"invoice\":\"573153\",\"customer\":\"12678\",\"country\":\"France\",\"revenue\":8895.76,\"top_item\":\"RABBIT NIGHT LIGHT\",\"top_qty\":912},\"cancel\":{\"cancel_value\":21913.44,\"cancel_orders\":96,\"top_cancel_invoice\":\"C573079\",\"top_cancel_value\":8322.12,\"top_cancel_item\":\"Manual\",\"top_cancel_customer\":\"12536\"},\"customer_swing\":{\"customer\":\"18102\",\"revenue\":0.0,\"base\":13880.22,\"swing\":-13880.22},\"new_customer_revenue\":29275.26,\"guest_revenue\":22870.14},{\"week\":\"2011-10-31\",\"revenue\":301897.83,\"orders\":533,\"customers\":442,\"trading_days\":6,\"countries\":{\"United Kingdom\":268039.59,\"Switzerland\":6207.67,\"France\":5089.46,\"Netherlands\":4486.91,\"Germany\":2958.78,\"EIRE\":2643.96,\"Belgium\":2135.88,\"Australia\":1600.92,\"Finland\":1536.18,\"Poland\":1361.23,\"Channel Islands\":1303.14,\"Iceland\":1294.32,\"Spain\":1111.27,\"Norway\":730.79,\"Sweden\":671.69,\"Italy\":523.74,\"Portugal\":202.3},\"top_customer\":{\"customer\":\"18102\",\"country\":\"United Kingdom\",\"revenue\":15045.0},\"top_order\":{\"invoice\":\"573585\",\"customer\":null,\"country\":\"United Kingdom\",\"revenue\":16874.58,\"top_item\":\"DOTCOM POSTAGE\",\"top_qty\":200},\"cancel\":{\"cancel_value\":13631.06,\"cancel_orders\":91,\"top_cancel_invoice\":\"C573549\",\"top_cancel_value\":5942.57,\"top_cancel_item\":\"AMAZON FEE\",\"top_cancel_customer\":\"15482\"},\"customer_swing\":{\"customer\":\"17450\",\"revenue\":11109.06,\"base\":474.18,\"swing\":10634.88},\"new_customer_revenue\":34878.67,\"guest_revenue\":41269.06},{\"week\":\"2011-11-07\",\"revenue\":370044.97,\"orders\":641,\"customers\":517,\"trading_days\":6,\"countries\":{\"United Kingdom\":333134.87,\"EIRE\":9947.61,\"Netherlands\":9823.12,\"France\":7356.28,\"Germany\":5368.67,\"Spain\":1522.7,\"Belgium\":1261.05,\"Austria\":586.85,\"Portugal\":527.56,\"Switzerland\":292.58,\"Sweden\":223.68},\"top_customer\":{\"customer\":\"14646\",\"country\":\"Netherlands\",\"revenue\":9823.12},\"top_order\":{\"invoice\":\"574941\",\"customer\":null,\"country\":\"United Kingdom\",\"revenue\":52940.94,\"top_item\":\"POPCORN HOLDER\",\"top_qty\":1820},\"cancel\":{\"cancel_value\":23484.83,\"cancel_orders\":108,\"top_cancel_invoice\":\"C574902\",\"top_cancel_value\":8286.22,\"top_cancel_item\":\"AMAZON FEE\",\"top_cancel_customer\":\"17511\"},\"customer_swing\":{\"customer\":\"18102\",\"revenue\":0.0,\"base\":11184.7,\"swing\":-11184.7},\"new_customer_revenue\":28999.52,\"guest_revenue\":105278.99},{\"week\":\"2011-11-14\",\"revenue\":388622.44,\"orders\":690,\"customers\":569,\"trading_days\":6,\"countries\":{\"United Kingdom\":331894.98,\"EIRE\":10806.33,\"Germany\":10179.24,\"France\":9226.33,\"Australia\":5355.4,\"Japan\":4808.48,\"Belgium\":2798.53,\"Spain\":2278.29,\"Denmark\":1794.05,\"Italy\":1611.36,\"Sweden\":1420.14,\"Norway\":936.64,\"Switzerland\":925.64,\"Malta\":743.43,\"Austria\":742.93,\"Finland\":642.67,\"Portugal\":569.44,\"Netherlands\":556.74,\"Cyprus\":460.89,\"Unspecified\":333.2,\"Hong Kong\":326.1,\"Channel Islands\":211.63},\"top_customer\":{\"customer\":\"14096\",\"country\":\"United Kingdom\",\"revenue\":8425.54},\"top_order\":{\"invoice\":\"576365\",\"customer\":null,\"country\":\"United Kingdom\",\"revenue\":50653.91,\"top_item\":\"PAPER CHAIN KIT 50'S CHRISTMAS \",\"top_qty\":1130},\"cancel\":{\"cancel_value\":8214.87,\"cancel_orders\":121,\"top_cancel_invoice\":\"C576831\",\"top_cancel_value\":1301.0,\"top_cancel_item\":\"RED RETROSPOT CAKE STAND\",\"top_cancel_customer\":\"12748\"},\"customer_swing\":{\"customer\":\"14646\",\"revenue\":398.5,\"base\":13366.11,\"swing\":-12967.61},\"new_customer_revenue\":25580.79,\"guest_revenue\":110848.5},{\"week\":\"2011-11-21\",\"revenue\":316412.16,\"orders\":619,\"customers\":492,\"trading_days\":6,\"countries\":{\"United Kingdom\":276988.69,\"Netherlands\":10888.24,\"Germany\":6855.72,\"France\":5191.91,\"EIRE\":4463.97,\"Spain\":3595.96,\"Italy\":2753.8,\"Norway\":2016.78,\"Portugal\":1289.6,\"Unspecified\":632.55,\"Switzerland\":430.57,\"Sweden\":406.72,\"Finland\":310.0,\"Belgium\":301.25,\"Australia\":286.4},\"top_customer\":{\"customer\":\"14646\",\"country\":\"Netherlands\",\"revenue\":10666.88},\"top_order\":{\"invoice\":\"578305\",\"customer\":\"14088\",\"country\":\"United Kingdom\",\"revenue\":10584.77,\"top_item\":\"DOORMAT KEEP CALM AND COME IN\",\"top_qty\":60},\"cancel\":{\"cancel_value\":8227.14,\"cancel_orders\":70,\"top_cancel_invoice\":\"C578363\",\"top_cancel_value\":2210.64,\"top_cancel_item\":\"RED RETROSPOT CAKE STAND\",\"top_cancel_customer\":\"15482\"},\"customer_swing\":{\"customer\":\"14088\",\"revenue\":10624.25,\"base\":1037.89,\"swing\":9586.36},\"new_customer_revenue\":29263.42,\"guest_revenue\":66879.48},{\"week\":\"2011-11-28\",\"revenue\":324370.83,\"orders\":665,\"customers\":516,\"trading_days\":6,\"countries\":{\"United Kingdom\":292434.63,\"France\":8922.58,\"Germany\":5390.88,\"EIRE\":5285.93,\"Japan\":3651.6,\"Norway\":2843.29,\"Finland\":2029.05,\"Portugal\":1492.93,\"Denmark\":905.52,\"Belgium\":592.22,\"USA\":269.96,\"Switzerland\":262.5,\"Spain\":170.74,\"Netherlands\":119.0},\"top_customer\":{\"customer\":\"17450\",\"country\":\"United Kingdom\",\"revenue\":10382.45},\"top_order\":{\"invoice\":\"579196\",\"customer\":\"14096\",\"country\":\"United Kingdom\",\"revenue\":8107.72,\"top_item\":\"DOTCOM POSTAGE\",\"top_qty\":88},\"cancel\":{\"cancel_value\":4495.84,\"cancel_orders\":119,\"top_cancel_invoice\":\"C579195\",\"top_cancel_value\":987.14,\"top_cancel_item\":\"CRUK Commission\",\"top_cancel_customer\":\"14096\"},\"customer_swing\":{\"customer\":\"14646\",\"revenue\":0.0,\"base\":6343.85,\"swing\":-6343.85},\"new_customer_revenue\":15384.87,\"guest_revenue\":72582.61},{\"week\":\"2011-12-05\",\"revenue\":504309.93,\"orders\":512,\"customers\":416,\"trading_days\":5,\"countries\":{\"United Kingdom\":468687.04,\"Netherlands\":11728.02,\"Germany\":6041.43,\"EIRE\":5528.43,\"France\":3734.39,\"Norway\":2785.7,\"Portugal\":1371.26,\"Belgium\":1107.41,\"Austria\":683.2,\"Greece\":680.99,\"USA\":615.28,\"Spain\":316.21,\"Sweden\":238.0,\"Iceland\":224.82,\"Italy\":200.45,\"Channel Islands\":198.4,\"Denmark\":168.9},\"top_customer\":{\"customer\":\"16446\",\"country\":\"United Kingdom\",\"revenue\":168469.6},\"top_order\":{\"invoice\":\"581483\",\"customer\":\"16446\",\"country\":\"United Kingdom\",\"revenue\":168469.6,\"top_item\":\"PAPER CRAFT , LITTLE BIRDIE\",\"top_qty\":80995},\"cancel\":{\"cancel_value\":203704.71,\"cancel_orders\":85,\"top_cancel_invoice\":\"C581484\",\"top_cancel_value\":168469.6,\"top_cancel_item\":\"PAPER CRAFT , LITTLE BIRDIE\",\"top_cancel_customer\":\"16446\"},\"customer_swing\":{\"customer\":\"16446\",\"revenue\":168469.6,\"base\":0.0,\"swing\":168469.6},\"new_customer_revenue\":22716.81,\"guest_revenue\":95740.78}];\nreturn weeks.map((w) => ({ json: w }));\n"
+   },
+   "id": "b1d0c0de-0000-4000-8000-000000000001",
+   "name": "Load weekly facts",
+   "type": "n8n-nodes-base.code",
+   "typeVersion": 2,
+   "position": [
+    440,
+    300
+   ]
+  }
+ ],
+ "connections": {
+  "Run now": {
+   "main": [
+    [
+     {
+      "node": "Settings",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  },
+  "Every Monday 08:00": {
+   "main": [
+    [
+     {
+      "node": "Settings",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  },
+  "Settings": {
+   "main": [
+    [
+     {
+      "node": "Load weekly facts",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  },
+  "Find what moved and why": {
+   "main": [
+    [
+     {
+      "node": "Draft summary and AI prompt",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  },
+  "Draft summary and AI prompt": {
+   "main": [
+    [
+     {
+      "node": "Flagged and AI on?",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  },
+  "Flagged and AI on?": {
+   "main": [
+    [
+     {
+      "node": "Ask Gemini to write the note",
+      "type": "main",
+      "index": 0
+     }
+    ],
+    [
+     {
+      "node": "Merge AI and rule summaries",
+      "type": "main",
+      "index": 1
+     }
+    ]
+   ]
+  },
+  "Ask Gemini to write the note": {
+   "main": [
+    [
+     {
+      "node": "Keep AI text (or fall back)",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  },
+  "Keep AI text (or fall back)": {
+   "main": [
+    [
+     {
+      "node": "Merge AI and rule summaries",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  },
+  "Merge AI and rule summaries": {
+   "main": [
+    [
+     {
+      "node": "Build weekly report and run log",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  },
+  "Build weekly report and run log": {
+   "main": [
+    [
+     {
+      "node": "Report to Markdown file",
+      "type": "main",
+      "index": 0
+     },
+     {
+      "node": "One row per week",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  },
+  "One row per week": {
+   "main": [
+    [
+     {
+      "node": "Log to CSV",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  },
+  "Load weekly facts": {
+   "main": [
+    [
+     {
+      "node": "Find what moved and why",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  },
+  "Report to Markdown file": {
+   "main": [
+    [
+     {
+      "node": "Email the report (connect Gmail)",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  }
+ },
+ "settings": {
+  "executionOrder": "v1"
+ },
+ "pinData": {},
+ "active": false
+}
